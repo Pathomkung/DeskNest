@@ -294,7 +294,7 @@ fn input(hwnd: HWND, invoke: impl FnOnce(&mut Ui, &mut Settings) -> Action) {
         Action::Check => {
             if demo {
                 report(hwnd, "Demo");
-            } else if let Err(e) = crate::update::check(true) {
+            } else if let Err(e) = crate::update::check(parent, true) {
                 report(hwnd, &e.to_string());
             }
             return;

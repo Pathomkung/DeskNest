@@ -1,7 +1,7 @@
 Unicode true
 !include "MUI2.nsh"
 !ifndef APP_VERSION
-  !define APP_VERSION "0.9.7"
+  !define APP_VERSION "0.9.8"
 !endif
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\DeskNest"
 !define GROUP_MENU "Software\Classes\DesktopBackground\Shell\DeskNest.NewGroup"

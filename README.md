@@ -1,8 +1,12 @@
-# DeskNest 0.9.7
+# DeskNest 0.9.8
 
 [ดาวน์โหลดสำหรับ Windows x64](https://github.com/Pathomkung/DeskNest/releases/latest) · [GitHub @Pathomkung](https://github.com/Pathomkung)
 
 Download **DeskNest-Setup.exe** for a per-user installation or **DeskNest.exe** for portable use. Grouping moves the selected desktop items into real folders. To change the language, open Settings from the tray, select the first tab and choose a language at the bottom.
+
+## สิ่งที่เพิ่มใน 0.9.8
+
+ดูความคืบหน้าการดาวน์โหลด ตรวจลายเซ็น และติดตั้งได้ในหน้าต่างอัปเดต เมื่อสำเร็จ DeskNest จะปิดและเปิดเองโดยไม่รีสตาร์ต Windows หากกำลังอัปเดตจาก 0.9.7 หรือเก่ากว่า ให้ปิด DeskNest จากถาดระบบแล้วเปิดใหม่อีกครั้งเพื่อเริ่มใช้ตัวอัปเดตใหม่นี้
 
 ## สิ่งที่เพิ่มใน 0.9.7
 
@@ -47,7 +51,7 @@ Download **DeskNest-Setup.exe** for a per-user installation or **DeskNest.exe** 
 
 ## Updates and releases
 
-DeskNest checks the latest stable GitHub release at startup and every 24 hours while running. Windows PowerShell downloads the executable and detached signature, verifies RSA/SHA-256 against the embedded public key and checks the version. The new executable takes effect on next launch. Older binaries are kept alongside the app as `*.previous`. The installer and shell extension are separate. Manual downloads are available if the app directory is read-only or PowerShell is restricted.
+DeskNest checks the latest stable GitHub release at startup and every 24 hours while running. Windows PowerShell downloads the executable and detached signature, verifies RSA/SHA-256 against the embedded public key and checks the version. From 0.9.8 onward, a progress dialog tracks the download and DeskNest restarts automatically after successful installation. Users upgrading from an older build must quit and reopen DeskNest once. Older binaries are kept alongside the app as `*.previous`. The installer and shell extension are separate. Manual downloads are available if the app directory is read-only or PowerShell is restricted.
 
 For maintainers, build with `./build.ps1`, then run `powershell.exe -NoProfile -File .\Sign-Release.ps1` under the original signing account. Publish `DeskNest.exe`, `DeskNest.exe.sig` and `DeskNest-Setup.exe` together on a stable `vMAJOR.MINOR.PATCH` release. The signing key is local to the maintainer’s Windows profile. If unavailable, a new trust key requires a manual redistribution. The detached signature covers the portable executable only.
 

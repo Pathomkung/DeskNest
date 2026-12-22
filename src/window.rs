@@ -94,7 +94,7 @@ pub fn run() -> Reply<()> {
     } else {
         open.map(String::as_str)
     };
-    let Some(_instance) = tray::Instance::acquire(demo, activation)? else {
+    let Some(instance) = tray::Instance::acquire(demo, activation)? else {
         return Ok(());
     };
     if !demo && has("--restore-folders") {
@@ -120,8 +120,10 @@ pub fn run() -> Reply<()> {
         OleInitialize(None).map_err(err)?;
         let result = run_window(demo, initial, configure);
         OleUninitialize();
-        result
+        result?;
     }
+    drop(instance);
+    crate::update::relaunch().map_err(err)
 }
 unsafe fn create_app(demo: bool) -> Reply<App> {
     let instance = HINSTANCE(GetModuleHandleW(None).map_err(err)?.0);
@@ -212,7 +214,7 @@ unsafe fn run_window(demo: bool, initial: Option<Show>, configure: bool) -> Repl
     if !demo {
         SetTimer(Some(app.hwnd), crate::update::TIMER, 86_400_000, None);
         if app.settings.auto_update {
-            let _ = crate::update::check(false);
+            let _ = crate::update::check(app.hwnd, false);
         }
     }
     let hwnd = app.hwnd;
@@ -234,7 +236,7 @@ unsafe fn run_window(demo: bool, initial: Option<Show>, configure: bool) -> Repl
     let mut msg = MSG::default();
     loop {
         let status = GetMessageW(&mut msg, None, 0, 0);
-        if status.0 <= 0 {
+        if status.0 <= 0 || crate::update::installed() {
             break;
         }
         if matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN)
@@ -1057,7 +1059,7 @@ impl App {
         match msg {
             WM_TIMER if wp.0 == crate::update::TIMER => {
                 if !self.demo && self.settings.auto_update {
-                    let _ = crate::update::check(false);
+                    let _ = crate::update::check(self.hwnd, false);
                 }
                 return Some(LRESULT(0));
             }

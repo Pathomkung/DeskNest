@@ -849,13 +849,43 @@ fn translate(key: &str, index: usize) -> &str {
             "자동 업데이트",
             "Actualización automática",
         ],
-        "ตรวจเมื่อเปิดแอปและทุกวัน ใช้เวอร์ชันใหม่เมื่อเปิดครั้งถัดไป" => {
+        "ตรวจเมื่อเปิดแอปและทุกวัน รีสตาร์ต DeskNest เมื่ออัปเดตสำเร็จ" => {
             [
-                "Check at launch and daily. Updates apply on next launch.",
-                "启动时和每天检查，下次启动生效。",
-                "起動時と毎日確認し、次回の起動時に反映します。",
-                "시작 시와 매일 확인하며 다음 실행 시 적용됩니다.",
-                "Comprobar al iniciar y cada día. Se aplica al volver a abrir.",
+                "Checks at launch and daily. DeskNest restarts after updates.",
+                "启动时和每天检查，更新成功后自动重启 DeskNest。",
+                "起動時と毎日確認し、更新後に DeskNest を再起動します。",
+                "시작할 때와 매일 확인하며 업데이트 후 DeskNest를 다시 시작합니다.",
+                "Busca al iniciar y cada día. DeskNest se reinicia al actualizar.",
+            ]
+        }
+        "กำลังดาวน์โหลด" => [
+            "Downloading update",
+            "正在下载更新",
+            "更新をダウンロード中",
+            "업데이트 다운로드 중",
+            "Descargando actualización",
+        ],
+        "กำลังตรวจสอบลายเซ็น" => [
+            "Verifying signature",
+            "正在验证签名",
+            "署名を確認中",
+            "서명 확인 중",
+            "Verificando firma",
+        ],
+        "กำลังติดตั้ง" => [
+            "Installing update",
+            "正在安装更新",
+            "更新をインストール中",
+            "업데이트 설치 중",
+            "Instalando actualización",
+        ],
+        "อัปเดตสำเร็จ กำลังเปิด DeskNest ใหม่" => {
+            [
+                "Update complete. Restarting DeskNest…",
+                "更新成功，正在重启 DeskNest…",
+                "更新完了。DeskNest を再起動しています…",
+                "업데이트 완료. DeskNest 다시 시작 중…",
+                "Actualización completada. Reiniciando DeskNest…",
             ]
         }
         "ตรวจอัปเดต" => [
@@ -950,15 +980,6 @@ fn translate(key: &str, index: usize) -> &str {
             "최신 버전입니다",
             "Ya está actualizado",
         ],
-        "อัปเดตแล้ว เปิดแอปอีกครั้งเพื่อใช้งาน" => {
-            [
-                "Updated. Reopen DeskNest to use it.",
-                "已更新，请重新打开。",
-                "更新しました。再起動してください。",
-                "업데이트 완료. 앱을 다시 여세요.",
-                "Actualizado. Vuelve a abrir DeskNest.",
-            ]
-        }
         "อัปเดตไม่สำเร็จ" => [
             "Update failed",
             "更新失败",
