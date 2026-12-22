@@ -287,14 +287,17 @@ pub(crate) fn folder(path: &Path) -> RgbaImage {
 }
 
 // Resample premultiplied pixels so transparent icon edges don't acquire black fringes.
-pub(crate) fn scaled(mut src: RgbaImage, n: u32) -> RgbaImage {
+pub(crate) fn scaled(src: RgbaImage, n: u32) -> RgbaImage {
+    scaled_to(src, n, n)
+}
+pub(crate) fn scaled_to(mut src: RgbaImage, width: u32, height: u32) -> RgbaImage {
     for p in src.pixels_mut() {
         let alpha = p[3] as u16;
         for c in &mut p.0[..3] {
             *c = ((*c as u16 * alpha + 127) / 255) as u8;
         }
     }
-    let mut out = resize(&src, n, n, FilterType::CatmullRom);
+    let mut out = resize(&src, width, height, FilterType::CatmullRom);
     for p in out.pixels_mut() {
         let alpha = p[3].max(1) as u16;
         for c in &mut p.0[..3] {

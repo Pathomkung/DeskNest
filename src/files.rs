@@ -16,7 +16,7 @@ use windows::{
         Foundation::SIZE,
         UI::Shell::{
             IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK,
-            SIIGBF_ICONONLY,
+            SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY,
         },
     },
 };
@@ -285,11 +285,11 @@ fn small_icon(path: &Path) -> Option<RgbaImage> {
 
 pub fn icon(path: &Path) -> Option<RgbaImage> {
     // Either Shell API can transiently miss an icon while Explorer refreshes.
-    small_icon(path).or_else(|| shell_image(path))
+    small_icon(path).or_else(|| shell_image(path, false))
 }
 
 pub fn large_icon(path: &Path) -> Option<RgbaImage> {
-    shell_image(path).or_else(|| small_icon(path))
+    shell_image(path, false).or_else(|| small_icon(path))
 }
 
 // Four pages of 256px RGBA icons occupy at most 9 MiB. The expiry also
@@ -338,7 +338,16 @@ static ICONS: Mutex<IconCache> = Mutex::new(IconCache {
     entries: VecDeque::new(),
 });
 
+// Only popup workers load file contents. Desktop tiles and Explorer's persistent
+// group .ico keep their ordinary icons, including when a group is closed.
+static THUMBNAILS: std::sync::LazyLock<Mutex<IconCache>> =
+    std::sync::LazyLock::new(Default::default);
+
 pub fn invalidate_icons() {
+    THUMBNAILS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .invalidate();
     ICONS.lock().unwrap_or_else(|e| e.into_inner()).invalidate();
 }
 
@@ -390,13 +399,95 @@ fn load_cached(
     Some(image)
 }
 
-fn shell_image(path: &Path) -> Option<RgbaImage> {
+pub fn popup_image(path: &Path) -> Option<RgbaImage> {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if !matches!(
+        ext.as_str(),
+        "png"
+            | "apng"
+            | "jpg"
+            | "jpeg"
+            | "jfif"
+            | "bmp"
+            | "gif"
+            | "webp"
+            | "tif"
+            | "tiff"
+            | "heic"
+            | "heif"
+            | "avif"
+            | "jxl"
+            | "svg"
+            | "dng"
+            | "cr2"
+            | "cr3"
+            | "nef"
+            | "arw"
+    ) {
+        return cached_icon(path);
+    }
+    let local = fs::symlink_metadata(path).is_ok_and(|m| {
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+            FILE_ATTRIBUTE_RECALL_ON_OPEN,
+        };
+        m.is_file()
+            && m.file_attributes()
+                & (FILE_ATTRIBUTE_OFFLINE
+                    | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+                    | FILE_ATTRIBUTE_RECALL_ON_OPEN)
+                == 0
+    });
+    if !local {
+        return cached_icon(path);
+    }
+    load_cached(&THUMBNAILS, path, |p| {
+        // Keep the original alpha channel of small stickers even when a Shell
+        // provider flattens transparency or thumbnail generation is disabled.
+        let direct = match ext.as_str() {
+            "png" | "apng" => small_preview(p, image::ImageFormat::Png),
+            "gif" => small_preview(p, image::ImageFormat::Gif),
+            _ => None,
+        };
+        direct
+            .or_else(|| shell_image(p, true))
+            .filter(|img| img.pixels().any(|p| p[3] != 0))
+    })
+    .or_else(|| cached_icon(path))
+}
+
+fn small_preview(path: &Path, format: image::ImageFormat) -> Option<RgbaImage> {
+    let mut reader = image::ImageReader::open(path).ok()?;
+    reader.set_format(format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(1024);
+    limits.max_image_height = Some(1024);
+    limits.max_alloc = Some(16 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().ok()?;
+    if image.width().max(image.height()) <= 256 {
+        return Some(image.into_rgba8());
+    }
+    let longest = image.width().max(image.height());
+    let fit = |n: u32| ((n * 256 + longest / 2) / longest).max(1);
+    let (w, h) = (fit(image.width()), fit(image.height()));
+    Some(crate::shortcut::scaled_to(image.into_rgba8(), w, h))
+}
+
+fn shell_image(path: &Path, thumbnail: bool) -> Option<RgbaImage> {
     let name = wide(path)?;
     let _apartment = Apartment::enter()?;
     let factory: IShellItemImageFactory =
         unsafe { SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None) }.ok()?;
-    // Keep the original 256px frame when available. Never request a content thumbnail.
-    let flags = SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK;
+    let flags = if thumbnail {
+        SIIGBF_THUMBNAILONLY
+    } else {
+        SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK
+    };
     let size = SIZE { cx: 192, cy: 192 };
     // GetImage transfers ownership of the HBITMAP to us.
     let bitmap = unsafe { Owned::new(factory.GetImage(size, flags).ok()?) };
@@ -407,7 +498,10 @@ fn shell_image(path: &Path) -> Option<RgbaImage> {
         return None;
     }
     let (width, height) = (desc.bmWidth, desc.bmHeight.checked_abs()?);
-    if !(1..=1024).contains(&width) || !(1..=1024).contains(&height) || desc.bmBitsPixel != 32 {
+    if !(1..=1024).contains(&width)
+        || !(1..=1024).contains(&height)
+        || !(desc.bmBitsPixel == 32 || thumbnail && desc.bmBitsPixel == 24)
+    {
         return None;
     }
     let mut info = top_down_bgra(width, height);
@@ -430,7 +524,15 @@ fn shell_image(path: &Path) -> Option<RgbaImage> {
         DeleteDC(dc);
         count
     };
-    if lines != height || !pixels.chunks_exact(4).any(|p| p[3] != 0) {
+    if lines != height {
+        return None;
+    }
+    let has_alpha = pixels.chunks_exact(4).any(|p| p[3] != 0);
+    if thumbnail && (desc.bmBitsPixel == 24 || !has_alpha) {
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel[3] = 255;
+        }
+    } else if !has_alpha {
         return None;
     }
     for pixel in pixels.chunks_exact_mut(4) {
@@ -443,6 +545,37 @@ fn shell_image(path: &Path) -> Option<RgbaImage> {
 mod tests {
     use super::*;
     use windows_sys::Win32::Storage::FileSystem::SetFileAttributesW;
+
+    #[test]
+    fn popup_thumbnails_preserve_aspect_alpha_and_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ภาพ 01.PNG");
+        let mut src = RgbaImage::new(90, 180);
+        src.put_pixel(45, 90, image::Rgba([222, 36, 19, 144]));
+        src.save(&file).unwrap();
+        assert_eq!(popup_image(&file).unwrap(), src);
+        let wide = RgbaImage::from_pixel(600, 300, image::Rgba([47, 180, 70, 255]));
+        wide.save(&file).unwrap();
+        let thumb = popup_image(&file).unwrap();
+        assert_eq!(thumb.dimensions(), (256, 128));
+        assert_eq!(thumb.get_pixel(100, 50)[1], 180);
+        let broken = dir.path().join("broken.png");
+        fs::write(&broken, "not an image").unwrap();
+        assert!(popup_image(&broken).is_some());
+    }
+
+    #[test]
+    fn shell_thumbnail_for_large_photo() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.png");
+        RgbaImage::from_pixel(1800, 1200, image::Rgba([214, 43, 63, 255]))
+            .save(&path)
+            .unwrap();
+        let thumb = popup_image(&path).unwrap();
+        assert!(thumb.width() > thumb.height(), "{:?}", thumb.dimensions());
+        let p = thumb.get_pixel(thumb.width() / 2, thumb.height() / 2);
+        assert!(p[0] > 190 && p[1] < 70 && p[2] < 90);
+    }
 
     #[test]
     fn cached_icons_follow_file_changes_and_refresh() {

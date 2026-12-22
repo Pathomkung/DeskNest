@@ -535,7 +535,13 @@ impl Icons {
                         } else {
                             None
                         };
-                        let image = image.or_else(|| files::cached_icon(&job.path));
+                        let image = image.or_else(|| {
+                            if job.folder {
+                                files::cached_icon(&job.path)
+                            } else {
+                                files::popup_image(&job.path)
+                            }
+                        });
                         let Some(version) = job.version else { continue };
                         if active.load(Ordering::Acquire) == job.epoch {
                             let Some(image) = image else {
@@ -784,6 +790,43 @@ mod tests {
         };
         assert_eq!((version, index), (page.version, file));
         assert_eq!(rgba.len(), (width * height * 4) as usize);
+        // The popup requests file pixels lazily after entering a nested folder.
+        let sticker = image::RgbaImage::from_pixel(72, 48, image::Rgba([42, 135, 222, 168]));
+        sticker
+            .save(page.items[folder].path.join("01.png"))
+            .unwrap();
+        send(Command::Act {
+            version: page.version,
+            op: "select",
+            indices: vec![folder],
+            name: String::new(),
+        });
+        let Event::Updated { page, .. } = receive() else {
+            panic!("expected folder")
+        };
+        assert_eq!(page.kind, "folder");
+        let picture = page
+            .items
+            .iter()
+            .position(|entry| entry.ext == "png")
+            .unwrap();
+        send(Command::Icons {
+            version: page.version,
+            indices: vec![picture],
+        });
+        let Event::Icon {
+            version,
+            index,
+            width,
+            height,
+            rgba,
+        } = receive()
+        else {
+            panic!("expected thumbnail")
+        };
+        assert_eq!((version, index), (page.version, picture));
+        assert_eq!((width, height), sticker.dimensions());
+        assert_eq!(rgba, sticker.into_raw());
         send(Command::Show(Show::NewGroup(100, 200)));
         let Event::Updated {
             page,
