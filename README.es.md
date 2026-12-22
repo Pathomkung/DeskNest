@@ -1,4 +1,4 @@
-# DeskNest 0.9.11
+# DeskNest 0.9.12
 
 [ไทย](README.md) · [English](README.en.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · **Español**
 

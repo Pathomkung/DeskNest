@@ -319,17 +319,8 @@ fn input(hwnd: HWND, invoke: impl FnOnce(&mut Ui, &mut Settings) -> Action) {
             return;
         }
         Action::Reset => {
-            let confirm = unsafe {
-                MessageBoxW(
-                    Some(hwnd),
-                    &windows::core::HSTRING::from(crate::i18n::tr(
-                        "คืนการตั้งค่า DeskNest ทั้งหมดเป็นค่าเริ่มต้นหรือไม่\nกลุ่มและไฟล์ของคุณจะยังอยู่เหมือนเดิม",
-                    )),
-                    &windows::core::HSTRING::from(crate::i18n::tr("คืนค่าเริ่มต้น")),
-                    MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION,
-                )
-            };
-            if confirm != IDYES {
+            use crate::prefs_ui::updates::confirm::{ask, Prompt};
+            if !ask(hwnd, Prompt::Reset) {
                 return;
             }
             prefs = Settings::default();

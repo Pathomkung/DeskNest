@@ -53,18 +53,8 @@ impl Drop for Menu {
 
 /// Coordinates are physical screen pixels. A zero command ID separates sections.
 pub fn confirm_delete(hwnd: HWND, title: &str) -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::*;
-    unsafe {
-        MessageBoxW(
-            Some(hwnd),
-            &HSTRING::from(
-                crate::i18n::tr("ลบกลุ่มเปล่า “{title}” ออกจาก Desktop หรือไม่")
-                    .replace("{title}", title),
-            ),
-            &windows::core::HSTRING::from(crate::i18n::tr("ลบกลุ่มเปล่า")),
-            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
-        ) == IDYES
-    }
+    use crate::prefs_ui::updates::confirm::{ask, Prompt};
+    ask(hwnd, Prompt::Delete(title.to_owned()))
 }
 pub fn menu(hwnd: HWND, x: i32, y: i32, items: &[(u32, &str)]) -> Option<u32> {
     popup(hwnd, x, y, items, |_| false)

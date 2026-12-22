@@ -202,7 +202,45 @@ fn caption(text: &str, width: i32, height: i32) -> WinResult<Vec<u8>> {
     }
 }
 
+struct Fade {
+    level: f32,
+    last: Option<Instant>,
+}
+impl Fade {
+    fn new(visible: bool) -> Self {
+        Self {
+            level: u8::from(visible) as f32,
+            last: None,
+        }
+    }
+    fn opacity(&self) -> u32 {
+        (255. * self.level * self.level * (3. - 2. * self.level)).round() as u32
+    }
+    // Reverse on the same curve when the pointer crosses back mid-transition.
+    fn advance(&mut self, show: bool, animate: bool, now: Instant) -> bool {
+        let before = self.opacity();
+        let target = u8::from(show) as f32;
+        self.level = if animate {
+            let dt = now.duration_since(self.last.unwrap_or(now)).as_secs_f32();
+            (self.level + if show { dt / 0.16 } else { -dt / 0.21 }).clamp(0., 1.)
+        } else {
+            target
+        };
+        self.last = (self.level != target).then_some(now);
+        before != self.opacity()
+    }
+}
+
+struct CaptionMask {
+    name: String,
+    size: Point,
+    pixels: Vec<u8>,
+}
+
 struct Tile {
+    caption_cache: std::cell::RefCell<Option<CaptionMask>>,
+    fade: Fade,
+    body_cache: std::cell::RefCell<Option<image::RgbaImage>>,
     motion: Option<Motion>,
     loading: Option<mpsc::Receiver<Contents>>,
     shape: Shape,
@@ -271,7 +309,9 @@ impl Tile {
         } else {
             self.contents.image(self.shape, size, preview)
         };
-        self.present(&img, self.origin(), name)
+        self.present(&img, self.origin(), name)?;
+        self.body_cache.replace(Some(img));
+        Ok(())
     }
     // Preserve the current miniatures while the Shell fetches full-resolution icons.
     fn pending_preview(&self, (w, h): Point) -> image::RgbaImage {
@@ -289,11 +329,23 @@ impl Tile {
         let (nw, n) = (img.width() as i32, img.height() as i32);
         let w = self.width - self.side + nw;
         let h = self.height - self.side + n;
-        let mask = self
-            .show_name
-            .then(|| caption(name, w, h - n))
-            .transpose()
-            .map_err(err)?;
+        let opacity = self.fade.opacity();
+        let mut cache = self.caption_cache.borrow_mut();
+        let mask = if opacity > 0 || self.show_name {
+            if cache
+                .as_ref()
+                .is_none_or(|c| c.name != name || c.size != (w, h - n))
+            {
+                *cache = Some(CaptionMask {
+                    name: name.to_owned(),
+                    size: (w, h - n),
+                    pixels: caption(name, w, h - n).map_err(err)?,
+                });
+            }
+            cache.as_ref().map(|c| &c.pixels)
+        } else {
+            None
+        };
         dropzone::upload(self.hwnd, (x, y, x + w, y + h), |u, v| {
             let i = u - (w - nw) / 2;
             if v < n {
@@ -323,7 +375,8 @@ impl Tile {
                 }
             }
             let alpha = white + shadow * (255 - white) / 255;
-            (alpha.max(1) << 24) | (white * 0x010101)
+            let scale = |c: u32| (c * opacity + 127) / 255;
+            (scale(alpha).max(u32::from(self.show_name)) << 24) | (scale(white) * 0x010101)
         })
         .map_err(err)
     }
@@ -503,6 +556,9 @@ impl Tile {
             step: (width, height),
             contents: Contents::default(),
             grip: false,
+            caption_cache: Default::default(),
+            fade: Fade::new(show_name),
+            body_cache: Default::default(),
             show_name,
             hwnd,
             source,
@@ -1103,6 +1159,9 @@ impl Board {
     fn hover_at(&mut self, pt: POINT, mut front_window: impl FnMut() -> HWND) {
         let mode = crate::settings::GroupName::from_index(self.control.group_name.load(Relaxed));
         let mut front = None;
+        let now = Instant::now();
+        let animate =
+            mode == crate::settings::GroupName::Hover && self.control.animate_resize.load(Relaxed);
         for t in self.tiles.values_mut() {
             if t.motion.is_some() {
                 continue;
@@ -1119,10 +1178,13 @@ impl Board {
                 (over_body || over_name) && *front.get_or_insert_with(&mut front_window) == t.hwnd;
             let show = mode.visible(hovered);
             let grip = hovered && over_body;
-            if grip != t.grip || show != t.show_name {
+            let changed = t.fade.advance(show, animate, now);
+            if changed || grip != t.grip || show != t.show_name {
                 t.grip = grip;
                 t.show_name = show;
-                let _ = t.draw(&t.preview, &label(&t.source.path));
+                if let Some(img) = t.body_cache.borrow().as_ref() {
+                    let _ = t.present(img, t.origin(), &label(&t.source.path));
+                }
             }
         }
     }
@@ -1401,7 +1463,7 @@ pub fn start(
                             5
                         } else if board.drag.is_some() {
                             7
-                        } else if fast {
+                        } else if fast || board.tiles.values().any(|t| t.fade.last.is_some()) {
                             12
                         } else {
                             35
@@ -1419,6 +1481,28 @@ pub fn start(
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn caption_reverses_and_respects_reduced_motion() {
+        use super::Fade;
+        let now = std::time::Instant::now();
+        let at = |ms| now + std::time::Duration::from_millis(ms);
+        let mut f = Fade::new(false);
+        assert!(!f.advance(true, true, now));
+        assert!(f.advance(true, true, at(80)));
+        assert_eq!(f.opacity(), 128);
+        assert!(!f.advance(false, true, at(80)));
+        assert!(f.advance(false, true, at(120)));
+        assert!((1..128).contains(&f.opacity()));
+        assert!(f.advance(true, true, at(300)));
+        assert_eq!(f.opacity(), 255);
+        assert!(f.last.is_none());
+        f.advance(false, true, at(320));
+        assert!(f.advance(false, true, at(540)));
+        assert_eq!(f.opacity(), 0);
+        assert!(f.advance(true, false, at(541)));
+        assert_eq!(f.opacity(), 255);
+        assert!(f.last.is_none());
+    }
     use super::*;
     #[test]
     fn snap_uses_windows_spacing_and_avoids_busy_cells() {

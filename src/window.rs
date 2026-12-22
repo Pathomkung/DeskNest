@@ -925,19 +925,12 @@ impl App {
             Some(4) => self.open(None),
             Some(5) => self.action("refresh"),
             Some(6) => self.action("library"),
-            Some(7) => unsafe {
-                if MessageBoxW(
-                    Some(self.hwnd),
-                    &windows::core::HSTRING::from(crate::i18n::tr(
-                        "ย้ายทุกรายการกลับไปที่ Desktop แล้วลบโฟลเดอร์กลุ่มที่ว่างหรือไม่",
-                    )),
-                    &windows::core::HSTRING::from(crate::i18n::tr("แยกกลุ่ม")),
-                    MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
-                ) == IDYES
-                {
+            Some(7) => {
+                use crate::prefs_ui::updates::confirm::{ask, Prompt};
+                if ask(self.hwnd, Prompt::Ungroup) {
                     self.action("ungroup");
                 }
-            },
+            }
             Some(8) => self.open(item),
             Some(9) => {
                 if let Some(i) = item {

@@ -20,6 +20,8 @@ use windows::{
         },
     },
 };
+#[path = "confirm.rs"]
+pub(crate) mod confirm;
 const CLASS: PCWSTR = w!("DeskNest.Update");
 const W: f32 = 414.;
 const H: f32 = 266.;
@@ -56,52 +58,56 @@ impl Dialog {
         }
     }
     fn paint(&mut self) -> Result<()> {
-        let ui = &mut self.ui;
-        let mut rect = RECT::default();
-        unsafe {
-            GetClientRect(ui.hwnd, &mut rect)?;
-        }
-        if rect.right <= 0 || rect.bottom <= 0 {
-            return Ok(());
-        }
-        let size = D2D_SIZE_U {
-            width: rect.right as _,
-            height: rect.bottom as _,
-        };
-        ui.scale = (rect.right as f32 / W).min(rect.bottom as f32 / H);
-        for _ in 0..2 {
-            if ui.surface.is_none() {
-                ui.surface = Some(Surface::new(&ui.factory, ui.hwnd, size)?);
-            }
-            let surface = ui.surface.as_ref().unwrap();
-            unsafe {
-                let t = &surface.target;
-                if t.GetPixelSize() != size {
-                    t.Resize(&size)?;
-                }
-                t.SetDpi(ui.scale * 96., ui.scale * 96.);
-                t.BeginDraw();
-                t.Clear(Some(&rgb(0x202124, 1.)));
-                let frame = Frame {
-                    surface,
-                    fonts: &ui.fonts,
-                    targets: &mut ui.targets,
-                    playing: false,
-                    preview_hover: false,
-                    hover: None,
-                    focus: None,
-                    x: 0.,
-                    width: W,
-                };
-                frame.update_card(&self.status, self.hover, self.start.elapsed().as_secs_f32());
-                match t.EndDraw(None, None) {
-                    Err(e) if e.code() == D2DERR_RECREATE_TARGET => ui.surface = None,
-                    result => return result,
-                }
-            }
-        }
-        Err(D2DERR_RECREATE_TARGET.into())
+        paint_panel(&mut self.ui, |frame| {
+            frame.update_card(&self.status, self.hover, self.start.elapsed().as_secs_f32())
+        })
     }
+}
+fn paint_panel(ui: &mut Ui, draw: impl Fn(&Frame<'_>)) -> Result<()> {
+    let mut rect = RECT::default();
+    unsafe {
+        GetClientRect(ui.hwnd, &mut rect)?;
+    }
+    if rect.right <= 0 || rect.bottom <= 0 {
+        return Ok(());
+    }
+    let size = D2D_SIZE_U {
+        width: rect.right as _,
+        height: rect.bottom as _,
+    };
+    ui.scale = (rect.right as f32 / W).min(rect.bottom as f32 / H);
+    for _ in 0..2 {
+        if ui.surface.is_none() {
+            ui.surface = Some(Surface::new(&ui.factory, ui.hwnd, size)?);
+        }
+        let surface = ui.surface.as_ref().unwrap();
+        unsafe {
+            let t = &surface.target;
+            if t.GetPixelSize() != size {
+                t.Resize(&size)?;
+            }
+            t.SetDpi(ui.scale * 96., ui.scale * 96.);
+            t.BeginDraw();
+            t.Clear(Some(&rgb(0x202124, 1.)));
+            let frame = Frame {
+                surface,
+                fonts: &ui.fonts,
+                targets: &mut ui.targets,
+                playing: false,
+                preview_hover: false,
+                hover: None,
+                focus: None,
+                x: 0.,
+                width: W,
+            };
+            draw(&frame);
+            match t.EndDraw(None, None) {
+                Err(e) if e.code() == D2DERR_RECREATE_TARGET => ui.surface = None,
+                result => return result,
+            }
+        }
+    }
+    Err(D2DERR_RECREATE_TARGET.into())
 }
 impl Frame<'_> {
     fn update_card(&self, status: &Status, hover: Option<bool>, time: f32) {
@@ -213,23 +219,39 @@ impl Frame<'_> {
 }
 
 unsafe fn create(parent: HWND, status: Status) -> Result<Dialog> {
+    let owner = status
+        .manual
+        .then(crate::preferences::visible_window)
+        .flatten();
+    let ui = create_panel(CLASS, w!("DeskNest Update"), owner, Some(procedure))?;
+    Ok(Dialog {
+        ui,
+        status,
+        parent,
+        hover: None,
+        pressed: None,
+        start: Instant::now(),
+    })
+}
+unsafe fn create_panel(
+    class_name: PCWSTR,
+    title: PCWSTR,
+    owner: Option<HWND>,
+    proc: WNDPROC,
+) -> Result<Ui> {
     let instance = HINSTANCE(GetModuleHandleW(None)?.0);
-    if GetClassInfoW(Some(instance), CLASS, &mut WNDCLASSW::default()).is_err() {
+    if GetClassInfoW(Some(instance), class_name, &mut WNDCLASSW::default()).is_err() {
         let class = WNDCLASSW {
             hInstance: instance,
-            lpszClassName: CLASS,
+            lpszClassName: class_name,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
-            lpfnWndProc: Some(procedure),
+            lpfnWndProc: proc,
             ..Default::default()
         };
         if RegisterClassW(&class) == 0 {
             return Err(windows::core::Error::from_thread());
         }
     }
-    let owner = status
-        .manual
-        .then(crate::preferences::visible_window)
-        .flatten();
     let mut anchor = RECT::default();
     if let Some(window) = owner {
         GetWindowRect(window, &mut anchor)?;
@@ -261,8 +283,8 @@ unsafe fn create(parent: HWND, status: Status) -> Result<Dialog> {
     let y = ((anchor.top + anchor.bottom - height) / 2).clamp(work.top, work.bottom - height);
     let hwnd = CreateWindowExW(
         WS_EX_TOOLWINDOW,
-        CLASS,
-        w!("DeskNest Update"),
+        class_name,
+        title,
         WS_POPUP | WS_THICKFRAME,
         x,
         y,
@@ -289,14 +311,7 @@ unsafe fn create(parent: HWND, status: Status) -> Result<Dialog> {
     let ui = Ui::new(hwnd, false).inspect_err(|_| {
         let _ = DestroyWindow(hwnd);
     })?;
-    Ok(Dialog {
-        ui,
-        status,
-        parent,
-        hover: None,
-        pressed: None,
-        start: Instant::now(),
-    })
+    Ok(ui)
 }
 const TRUE_DARK: i32 = 1;
 pub(crate) fn shutdown() {
