@@ -39,21 +39,27 @@ pub struct Span {
     pub offset: (i32, i32),
     pub panel: (i32, i32),
     pub canvas: (i32, i32),
-    pub icon: (i32, i32, i32),
+    pub icon: (i32, i32, i32, i32),
+    pub tile_radius: u8,
 }
 impl Span {
-    pub fn new((left, top, w, h): (i32, i32, i32, i32), tile: crate::watch::TileBounds) -> Self {
+    pub fn new(
+        (left, top, w, h): (i32, i32, i32, i32),
+        tile: crate::watch::TileBounds,
+        tile_radius: u8,
+    ) -> Self {
         let (x, y) = tile.center;
-        let n = tile.side;
+        let (n, m) = (tile.side + tile.extra.0, tile.side + tile.extra.1);
         // Match Tile::draw including integer rounding on odd caption widths.
         let ix = x - tile.width / 2 + (tile.width - n) / 2 - left;
-        let iy = y - n / 2 - top;
+        let iy = y - m / 2 - top;
         let offset = ((-ix).max(0), (-iy).max(0));
         Self {
             offset,
             panel: (w, h),
-            canvas: (offset.0 + w.max(ix + n), offset.1 + h.max(iy + n)),
-            icon: (ix, iy, n),
+            canvas: (offset.0 + w.max(ix + n), offset.1 + h.max(iy + m)),
+            icon: (ix, iy, n, m),
+            tile_radius,
         }
     }
 }
@@ -178,16 +184,16 @@ impl Host {
         let x = (pivot.0 - cw * 0.5).clamp(0., w - cw);
         let y = (pivot.1 - ch * 0.5).clamp(0., h - ch);
         let (x, y, cw, ch) = self.span.map_or((x, y, cw, ch), |span| {
-            let (ix, iy, n) = span.icon;
-            (ix as f32, iy as f32, n as f32, n as f32)
+            let (ix, iy, n, m) = span.icon;
+            (ix as f32, iy as f32, n as f32, m as f32)
         });
         let start = self.origin();
         let duration = time(if opening { OPEN_MS } else { CLOSE_MS });
         let corners = self.compositor.CreateVector2KeyFrameAnimation()?;
         corners.SetDuration(duration)?;
-        let icon_radius = self
-            .span
-            .map_or(radius, |_| cw * (32. + radius * 348. / w) / 256.);
+        let icon_radius = self.span.map_or(radius, |span| {
+            cw.min(ch) * f32::from(span.tile_radius) / 256. * (95. / cw.min(ch)).clamp(0.76, 1.)
+        });
         let round = |r| Vector2 { X: r, Y: r };
         let size_anim = self.compositor.CreateVector2KeyFrameAnimation()?;
         let offset_anim = self.compositor.CreateVector2KeyFrameAnimation()?;

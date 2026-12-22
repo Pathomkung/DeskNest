@@ -340,6 +340,9 @@ impl Groups {
     fn preview_stamp(&self, group: &Source) -> PathBuf {
         self.data.join(format!("{}-grid.json", group.id))
     }
+    pub(crate) fn tile_style(&self) -> IconStyle {
+        *self.icon_style.lock().unwrap_or_else(|e| e.into_inner())
+    }
     pub fn set_icon_style(&self, style: IconStyle) -> bool {
         let mut current = self.icon_style.lock().unwrap_or_else(|e| e.into_inner());
         std::mem::replace(&mut *current, style) != style

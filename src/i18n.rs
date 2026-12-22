@@ -16,6 +16,36 @@ fn translate(key: &str, index: usize) -> &str {
         return key;
     }
     let values: [&str; LANGUAGES.len() - 1] = match key {
+        "พื้นที่ว่างไม่พอสำหรับขนาดนี้" => {
+            [
+                "Not enough room for this size",
+                "空间不足",
+                "空きスペースがありません",
+                "공간이 부족합니다",
+                "No hay espacio para este tamaño",
+            ]
+        }
+        "มุมกลุ่มบน Desktop" => [
+            "Desktop group corners",
+            "桌面分组圆角",
+            "デスクトップの角丸",
+            "바탕 화면 그룹 모서리",
+            "Esquinas del grupo",
+        ],
+        "ไอคอนในกลุ่มบน Desktop" => [
+            "Desktop group icons",
+            "桌面分组图标",
+            "デスクトップのアイコン",
+            "바탕 화면 그룹 아이콘",
+            "Iconos del escritorio",
+        ],
+        "ไอคอนในหน้าต่างกลุ่ม" => [
+            "Group window icons",
+            "分组窗口图标",
+            "グループ内のアイコン",
+            "그룹 창 아이콘",
+            "Iconos de la ventana",
+        ],
         "ทั่วไป" => ["General", "常规", "一般", "일반", "General"],
         "เลือกสิ่งที่ให้ DeskNest ทำเมื่อเปิดโปรแกรมและใช้งาน Desktop" => {
             [
@@ -53,13 +83,13 @@ fn translate(key: &str, index: usize) -> &str {
             "그룹 창",
             "Ventana de grupo",
         ],
-        "ปรับขนาด มุม สีขอบ และตำแหน่งที่เปิดข้างไอคอน" => {
+        "ปรับขนาด มุม สีขอบ และภาพเคลื่อนไหว" => {
             [
-                "Size, corners, border and position",
-                "大小、圆角、边框和位置",
-                "サイズ、角、枠線、位置",
-                "크기, 모서리, 테두리 및 위치",
-                "Tamaño, esquinas, borde y posición",
+                "Size, corners, border and animations",
+                "大小、圆角、边框和动画",
+                "サイズ、角、枠線、アニメーション",
+                "크기, 모서리, 테두리 및 애니메이션",
+                "Tamaño, esquinas, borde y animaciones",
             ]
         }
         "แป้นพิมพ์ลัด" => {
@@ -98,13 +128,98 @@ fn translate(key: &str, index: usize) -> &str {
             "Ajustes de prueba",
         ],
         "การตั้งค่า" => ["Settings", "设置", "設定", "설정", "Ajustes"],
-        "บันทึกอัตโนมัติ" => [
-            "Saved automatically",
-            "自动保存",
-            "自動保存",
-            "자동 저장",
-            "Guardado automático",
+        "วิธีใช้งาน" => {
+            ["How to use", "使用指南", "使い方", "사용 방법", "Cómo usar"]
+        }
+        "จัดกลุ่มบน Desktop ใน 3 ขั้นตอน" => [
+            "Desktop groups in three steps",
+            "三步整理桌面",
+            "3 ステップでデスクトップを整理",
+            "세 단계로 바탕 화면 정리하기",
+            "Grupos de escritorio en tres pasos",
         ],
+        "พัก GIF" => [
+            "Pause GIFs",
+            "暂停 GIF",
+            "GIF を一時停止",
+            "GIF 일시 정지",
+            "Pausar GIF",
+        ],
+        "เล่น GIF" => [
+            "Play GIFs",
+            "播放 GIF",
+            "GIF を再生",
+            "GIF 재생",
+            "Reproducir GIF",
+        ],
+        "ลากไอคอนบน Desktop ไปวางทับอีกไอคอน" => {
+            [
+                "Drag one desktop icon onto another.",
+                "将一个桌面图标拖到另一个图标上。",
+                "デスクトップのアイコンを別のアイコンに重ねます。",
+                "바탕 화면 아이콘을 다른 아이콘 위에 놓으세요.",
+                "Arrastra un icono del escritorio sobre otro.",
+            ]
+        }
+        "ทั้งสองรายการจะย้ายเข้าโฟลเดอร์กลุ่มจริง" => {
+            [
+                "Both items move into a real folder.",
+                "两个项目都会移入实际文件夹。",
+                "両方の項目が実際のフォルダーに移動します。",
+                "두 항목 모두 실제 폴더로 이동합니다.",
+                "Ambos elementos se mueven a una carpeta real.",
+            ]
+        }
+        "เปิดกลุ่ม" => [
+            "Open a group",
+            "打开分组",
+            "グループを開く",
+            "그룹 열기",
+            "Abrir un grupo",
+        ],
+        "คลิกชื่อกลุ่มเพื่อดูรายการ แล้วคลิกไอคอนเพื่อเปิด" => {
+            [
+                "Click the group name, then click an item to open it.",
+                "点击组名查看内容，再点击图标打开项目。",
+                "グループ名をクリックし、開きたい項目をクリックします。",
+                "그룹 이름을 클릭한 다음 열 항목을 클릭하세요.",
+                "Haz clic en el nombre del grupo y luego en un elemento para abrirlo.",
+            ]
+        }
+        "ลากรายการออกนอกหน้าต่างเพื่อคืนไปยัง Desktop" => {
+            [
+                "Drag an item out to return it to the desktop.",
+                "将项目拖出窗口即可移回桌面。",
+                "項目をウィンドウの外にドラッグするとデスクトップに戻せます。",
+                "항목을 창 밖으로 끌어 바탕 화면으로 되돌리세요.",
+                "Arrastra un elemento fuera de la ventana para devolverlo al escritorio.",
+            ]
+        }
+        "ปรับขนาดกลุ่ม" => [
+            "Resize a group",
+            "调整分组大小",
+            "サイズを変更する",
+            "그룹 크기 조절",
+            "Cambiar el tamaño",
+        ],
+        "ชี้ที่กลุ่มแล้วลากมุมขวาล่างเพื่อปรับขนาด" => {
+            [
+                "Point to the group and drag its lower-right corner.",
+                "将鼠标移到分组上，拖动右下角调整大小。",
+                "グループにポインターを合わせ、右下隅をドラッグします。",
+                "그룹에 마우스를 올리고 오른쪽 아래 모서리를 드래그하세요.",
+                "Sitúa el cursor sobre el grupo y arrastra la esquina inferior derecha.",
+            ]
+        }
+        "ปล่อยเพื่อจัดเข้ากริด หรือกด Esc เพื่อยกเลิก" => {
+            [
+                "Release to snap to the grid or press Esc to cancel.",
+                "松开以对齐网格，或按 Esc 取消。",
+                "放すとグリッドに揃います。Esc でキャンセルします。",
+                "놓으면 격자에 맞춰집니다. Esc 키로 취소하세요.",
+                "Suelta para ajustar a la cuadrícula o pulsa Esc para cancelar.",
+            ]
+        }
         "งาน" => ["Work", "工作", "仕事", "업무", "Trabajo"],
         "รูปภาพ" => ["Photos", "图片", "写真", "사진", "Fotos"],
         "วิดีโอ" => ["Videos", "视频", "動画", "동영상", "Vídeos"],
@@ -174,16 +289,6 @@ fn translate(key: &str, index: usize) -> &str {
         "โค้งน้อย" => ["Slight", "小", "弱", "약하게", "Suaves"],
         "มาตรฐาน" => ["Default", "标准", "標準", "기본", "Normal"],
         "โค้งมาก" => ["Round", "大", "強", "둥글게", "Redondas"],
-        "เปิดข้างไอคอน" => [
-            "Open on",
-            "打开位置",
-            "表示位置",
-            "열리는 위치",
-            "Abrir a la",
-        ],
-        "อัตโนมัติ" => ["Auto", "自动", "自動", "자동", "Auto"],
-        "ด้านขวา" => ["Right", "右侧", "右", "오른쪽", "Derecha"],
-        "ด้านซ้าย" => ["Left", "左侧", "左", "왼쪽", "Izquierda"],
         "ปิดเมื่อคลิกด้านนอก" => [
             "Click outside to close",
             "点击外部关闭",
@@ -879,6 +984,7 @@ fn language_options_cover_navigation_and_actions() {
             "ทั่วไป",
             "การตั้งค่า",
             "สร้างกลุ่มใหม่",
+            "วิธีใช้งาน",
             "ตรวจอัปเดต",
             "คืนค่าเริ่มต้น",
             "ยกเลิก",

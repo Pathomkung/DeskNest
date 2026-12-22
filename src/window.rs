@@ -292,6 +292,7 @@ impl App {
                 SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
             );
         }
+        self.view.popup_icons = prefs.popup_icons;
         self.view.reduced = !prefs.animation || animations == 0;
         if self.view.reduced {
             if self.closing.is_some() {
@@ -301,8 +302,10 @@ impl App {
         }
         self.view.drag_out_disabled = !prefs.drag_out;
         let control = &self.engine.control;
+        control.desktop_icons.store(prefs.desktop_icons, Relaxed);
         control.confirm_drop.store(prefs.confirm_drop, Relaxed);
         control.paused.store(prefs.paused, Relaxed);
+        control.animate_resize.store(!self.view.reduced, Relaxed);
         control.click_disabled.store(!prefs.single_click, Relaxed);
         if self.settings.paused && !prefs.paused {
             control.refresh.store(true, Relaxed);
@@ -374,7 +377,18 @@ impl App {
                 .icon_half_width
                 .load(Relaxed)
                 .max((24. * dpi) as i32);
-            let (left, top, width, height) = popup::place_with_side(
+            let bounds = point.and_then(|p| {
+                self.engine
+                    .control
+                    .tiles
+                    .lock()
+                    .ok()?
+                    .values()
+                    .find(|t| t.center == p)
+                    .copied()
+            });
+            let half = bounds.map_or(half, |b| b.width / 2);
+            let (left, top, width, height) = popup::place(
                 (
                     r.left,
                     r.top,
@@ -384,22 +398,16 @@ impl App {
                 self.scale as f64,
                 point,
                 half,
-                self.settings.side,
             );
             let (width, height) = (width as i32, height as i32);
-            let tile = point
-                .filter(|_| !self.view.reduced && self.renderer.composed())
-                .and_then(|p| {
-                    self.engine
-                        .control
-                        .tiles
-                        .lock()
-                        .ok()?
-                        .values()
-                        .find(|t| t.center == p)
-                        .copied()
-                });
-            let span = tile.map(|t| crate::glass::Span::new((left, top, width, height), t));
+            let tile = bounds.filter(|_| !self.view.reduced && self.renderer.composed());
+            let span = tile.map(|t| {
+                crate::glass::Span::new(
+                    (left, top, width, height),
+                    t,
+                    self.settings.icon_style().radius,
+                )
+            });
             self.renderer.span = span;
             let (ox, oy) = self.offset();
             let (cw, ch) = span.map_or((width, height), |s| s.canvas);
@@ -1096,6 +1104,17 @@ impl App {
                 return Some(LRESULT(0));
             }
             tray::TRAY_MSG => self.tray_event(wp, lp),
+            preferences::PREVIEW_ICONS => {
+                if let Some((desktop, popup)) = preferences::icon_sizes() {
+                    self.engine.control.desktop_icons.store(desktop, Relaxed);
+                    if self.view.popup_icons != popup {
+                        self.view.popup_icons = popup;
+                        if self.shown {
+                            self.redraw();
+                        }
+                    }
+                }
+            }
             preferences::CHANGED => {
                 if let Some(prefs) = preferences::current() {
                     self.configure(prefs);
@@ -1316,6 +1335,7 @@ fn glass_renderer_switch_and_resize() {
         for x in [60, 800] {
             let tile = crate::watch::TileBounds {
                 center: (x, 300),
+                extra: (0, 0),
                 side: 48,
                 width: 76,
             };
@@ -1332,7 +1352,7 @@ fn glass_renderer_switch_and_resize() {
             let span = app.renderer.span.unwrap();
             let mut bounds = RECT::default();
             GetWindowRect(hwnd, &mut bounds).unwrap();
-            let (ix, iy, n) = span.icon;
+            let (ix, iy, n, _) = span.icon;
             let (ox, oy) = span.offset;
             assert_eq!(
                 (bounds.left + ox + ix + n / 2, bounds.top + oy + iy + n / 2),

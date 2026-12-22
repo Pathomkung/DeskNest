@@ -604,6 +604,17 @@ impl Surface {
                     })?;
                 (target.cast::<ID2D1RenderTarget>()?, None)
             };
+            Self::from_target(factory, target, chain, colors)
+        }
+    }
+
+    fn from_target(
+        factory: &ID2D1Factory,
+        target: ID2D1RenderTarget,
+        chain: Option<IDXGISwapChain1>,
+        colors: (u32, u32),
+    ) -> Result<Self> {
+        unsafe {
             target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let solid = target.CreateSolidColorBrush(&color(WHITE, 1.), None)?;
             let background = Self::background(&target, colors)?;
@@ -874,7 +885,7 @@ impl Canvas<'_> {
         }
         let hot = scene.hover == Some(Hit::Item(t.index));
         let focused = scene.focus == Some(Hit::Item(t.index));
-        let scale = t.scale * if hot && !t.dragging { 1.035 } else { 1. };
+        let scale = t.scale * t.icon_scale * if hot && !t.dragging { 1.035 } else { 1. };
         let k = base.M11;
         unsafe {
             self.target
@@ -913,13 +924,18 @@ impl Canvas<'_> {
             self.label(
                 &t.name,
                 Style::Caption,
-                centered(t.x, t.y + 47. * t.scale.clamp(0.84, 1.), 98., 24.),
+                centered(
+                    t.x,
+                    t.y + (47. + 28. * (t.icon_scale - 1.)) * t.scale.clamp(0.84, 1.),
+                    98.,
+                    24.,
+                ),
                 p.ink,
                 a,
             );
         }
         if scene.editing {
-            let (x, y) = (t.x - 28., t.y - 27.);
+            let (x, y) = (t.x - 28. * t.icon_scale, t.y - 27. * t.icon_scale);
             let hit = Hit::Remove(t.index);
             let hover = scene.hover == Some(hit);
             if scene.focus == Some(hit) {
@@ -1106,5 +1122,90 @@ impl Canvas<'_> {
             color,
             f32::from(alpha) / 255.,
         );
+    }
+}
+
+#[test]
+#[ignore = "Requires Windows Direct2D and GDI"]
+fn popup_bitmap_width_after_open() -> Result<()> {
+    use std::time::Instant;
+    use windows_sys::Win32::Graphics::Gdi::*;
+    unsafe {
+        let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+        let rt = factory.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_IGNORE,
+            },
+            dpiX: 96.,
+            dpiY: 96.,
+            ..Default::default()
+        })?;
+        let dc = CreateCompatibleDC(std::ptr::null_mut());
+        let bmp = CreateBitmap(348, 414, 1, 32, std::ptr::null());
+        let old = SelectObject(dc, bmp);
+        rt.BindDC(
+            windows::Win32::Graphics::Gdi::HDC(dc),
+            &RECT {
+                left: 0,
+                top: 0,
+                right: 348,
+                bottom: 414,
+            },
+        )?;
+        let surface = Surface::from_target(&factory, rt.cast()?, None, (0, 0))?;
+        let text = Text::new()?;
+        let canvas = Canvas {
+            surface: &surface,
+            text: &text,
+            theme: Theme::new(&Settings::default()),
+            scale: 1.,
+        };
+        let mut icon = Icon {
+            size: D2D_SIZE_U {
+                width: 64,
+                height: 64,
+            },
+            bgra: vec![255; 64 * 64 * 4],
+            bitmap: None,
+            stale: false,
+        };
+        icon.upload(&surface.target)?;
+        let icons = HashMap::from([(0, icon)]);
+        let mut view = crate::view::View::default();
+        let mut widths = vec![];
+        for pct in [65, 100, 115] {
+            view.popup_icons = pct;
+            let now = Instant::now();
+            view.reset(
+                crate::session::Page {
+                    kind: "group".into(),
+                    items: vec![crate::files::Entry {
+                        name: "item".into(),
+                        path: "item".into(),
+                        is_dir: false,
+                        missing: false,
+                        ext: String::new(),
+                    }],
+                    ..Default::default()
+                },
+                None,
+                now,
+            );
+            surface.target.BeginDraw();
+            canvas.paint(&view.scene(now), &icons);
+            surface.target.EndDraw(None, None)?;
+            widths.push(
+                (20..120)
+                    .filter(|&x| GetPixel(dc, x, 107) & 255 > 127)
+                    .count(),
+            );
+        }
+        SelectObject(dc, old);
+        DeleteObject(bmp);
+        DeleteDC(dc);
+        eprintln!("Popup bitmap widths at 96 DPI (65%, 100%, 115%): {widths:?}");
+        assert_eq!(widths, [42, 64, 74]);
+        Ok(())
     }
 }

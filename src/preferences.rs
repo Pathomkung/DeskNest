@@ -17,12 +17,15 @@ use windows::{
     },
 };
 
+pub const PREVIEW_ICONS: u32 = WM_APP + 52;
 pub const CHANGED: u32 = WM_APP + 50;
 pub const LIBRARY: u32 = WM_APP + 51;
 const CLASS: PCWSTR = w!("DeskNest.Native.Preferences");
 const LEAVE: u32 = 0x02a3; // WM_MOUSELEAVE
 
+const GUIDE_TIMER: usize = 67;
 struct Panel {
+    timer: bool,
     hwnd: HWND,
     parent: HWND,
     demo: bool,
@@ -46,13 +49,37 @@ fn redraw(hwnd: HWND) {
     }
 }
 
+pub fn icon_sizes() -> Option<(u8, u8)> {
+    with_panel(|p| {
+        let (desktop, popup) = p.ui.icon_preview();
+        (
+            desktop.unwrap_or(p.prefs.desktop_icons),
+            popup.unwrap_or(p.prefs.popup_icons),
+        )
+    })
+}
+
+// Queue a repaint only when the live value changes, including cancellation.
+fn update_drag<T>(f: impl FnOnce(&mut Panel) -> T) -> Option<T> {
+    with_panel(|p| {
+        let old = p.ui.icon_preview();
+        let result = f(p);
+        if old != p.ui.icon_preview() {
+            unsafe {
+                let _ = PostMessageW(Some(p.parent), PREVIEW_ICONS, WPARAM(0), LPARAM(0));
+            }
+        }
+        result
+    })
+}
+
 pub fn current() -> Option<Settings> {
     with_panel(|p| p.prefs.clone())
 }
 
 pub fn sync(prefs: &Settings) {
     crate::i18n::select(prefs.language);
-    if let Some(hwnd) = with_panel(|p| {
+    if let Some(hwnd) = update_drag(|p| {
         p.ui.cancel_drag();
         p.prefs.clone_from(prefs);
         p.hwnd
@@ -74,7 +101,7 @@ fn px(logical: i32, dpi: u32) -> i32 {
     (logical * dpi as i32 + 48) / 96
 }
 
-unsafe fn create(demo: bool) -> windows::core::Result<HWND> {
+pub(super) unsafe fn create(demo: bool) -> windows::core::Result<HWND> {
     let instance = HINSTANCE(GetModuleHandleW(None)?.0);
     if GetClassInfoW(Some(instance), CLASS, &mut WNDCLASSW::default()).is_err() {
         let class = WNDCLASSW {
@@ -150,6 +177,7 @@ pub fn open(parent: HWND, demo: bool, settings: &Settings) -> Result<(), String>
             e.to_string()
         })?;
         let panel = Panel {
+            timer: false,
             hwnd,
             parent,
             demo,
@@ -181,7 +209,7 @@ pub fn open(parent: HWND, demo: bool, settings: &Settings) -> Result<(), String>
 }
 
 fn hide(hwnd: HWND) {
-    with_panel(|p| {
+    update_drag(|p| {
         p.pressed = None;
         p.ui.cancel_drag();
         p.ui.pointer(-1, -1);
@@ -235,7 +263,7 @@ fn pick_border(hwnd: HWND, prefs: &Settings) -> Option<u32> {
 
 fn input(hwnd: HWND, invoke: impl FnOnce(&mut Ui, &mut Settings) -> Action) {
     // A rejected reset or failed write never replaces the last saved preferences.
-    let Some((parent, demo, mut prefs, action)) = with_panel(|p| {
+    let Some((parent, demo, mut prefs, action)) = update_drag(|p| {
         let mut next = p.prefs.clone();
         let action = invoke(&mut p.ui, &mut next);
         (p.parent, p.demo, next, action)
@@ -339,12 +367,26 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             let dpi = GetDpiForWindow(hwnd).max(96);
             let limits = &mut *(lp.0 as *mut MINMAXINFO);
             limits.ptMinTrackSize = POINT {
-                x: px(800, dpi),
-                y: px(550, dpi),
+                x: px(686, dpi),
+                y: px(438, dpi),
             };
         }
         WM_DPICHANGED if lp.0 != 0 => {
-            let r = *(lp.0 as *const RECT);
+            let mut r = *(lp.0 as *const RECT);
+            let monitor = MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST);
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if !IsZoomed(hwnd).as_bool() && GetMonitorInfoW(monitor, &mut info).as_bool() {
+                let a = info.rcWork;
+                let w = (r.right - r.left).min(a.right - a.left);
+                let h = (r.bottom - r.top).min(a.bottom - a.top);
+                r.left = r.left.clamp(a.left, a.right - w);
+                r.top = r.top.clamp(a.top, a.bottom - h);
+                r.right = r.left + w;
+                r.bottom = r.top + h;
+            }
             let _ = SetWindowPos(
                 hwnd,
                 None,
@@ -357,14 +399,49 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             redraw(hwnd);
         }
         WM_SIZE | WM_DWMCOLORIZATIONCOLORCHANGED => redraw(hwnd),
+        WM_TIMER if wp.0 == GUIDE_TIMER => {
+            if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+                let _ = KillTimer(Some(hwnd), GUIDE_TIMER);
+                with_panel(|p| p.timer = false);
+            } else {
+                with_panel(|p| p.ui.tick());
+                redraw(hwnd);
+            }
+        }
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let _ = BeginPaint(hwnd, &mut ps);
-            let result = with_panel(|p| p.ui.draw(&p.prefs));
+            let result = with_panel(|p| {
+                p.ui.draw(&p.prefs)?;
+                let playing = p.ui.playing() && !IsIconic(hwnd).as_bool();
+                if playing && !p.timer {
+                    p.timer = SetTimer(Some(hwnd), GUIDE_TIMER, 80, None) != 0;
+                } else if !playing && p.timer {
+                    let _ = KillTimer(Some(hwnd), GUIDE_TIMER);
+                    p.timer = false;
+                }
+                windows::core::Result::Ok(())
+            });
             let _ = EndPaint(hwnd, &ps);
             if let Some(Err(error)) = result {
                 hide(hwnd);
                 report(hwnd, &error.to_string());
+            }
+        }
+        WM_MOUSEWHEEL if GetCapture() != hwnd => {
+            let delta = (wp.0 >> 16) as i16;
+            if with_panel(|p| p.ui.scroll(-f32::from(delta) * 0.5)) == Some(true) {
+                redraw(hwnd);
+            }
+        }
+        WM_KEYDOWN if matches!(VIRTUAL_KEY(wp.0 as u16), VK_PRIOR | VK_NEXT) => {
+            let delta = if wp.0 == VK_PRIOR.0 as usize {
+                -300.
+            } else {
+                300.
+            };
+            if with_panel(|p| p.ui.scroll(delta)) == Some(true) {
+                redraw(hwnd);
             }
         }
         WM_MOUSEMOVE | LEAVE => {
@@ -383,12 +460,12 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 let _ = TrackMouseEvent(&mut tracking);
                 (x, y)
             };
-            if with_panel(|p| p.ui.pointer(x, y)) == Some(true) {
+            if update_drag(|p| p.ui.pointer(x, y)) == Some(true) {
                 redraw(hwnd);
             }
         }
         WM_LBUTTONDOWN => {
-            let sliding = with_panel(|p| {
+            let sliding = update_drag(|p| {
                 p.pressed = Some(POINT { x, y });
                 p.ui.begin_drag(x, y, &p.prefs)
             }) == Some(true);
@@ -398,7 +475,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
         }
         WM_CAPTURECHANGED | WM_CANCELMODE | WM_KILLFOCUS => {
-            if with_panel(|p| {
+            if update_drag(|p| {
                 p.pressed = None;
                 p.ui.cancel_drag()
             }) == Some(true)

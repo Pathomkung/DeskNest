@@ -49,6 +49,7 @@ pub struct View {
     pub press: Option<Press>,
     pub drag: Option<Drag>,
     pub reduced: bool,
+    pub popup_icons: u8,
     pub drag_out_disabled: bool,
     slide: Option<(usize, Instant)>,
     shift: Option<(usize, Instant)>,
@@ -127,6 +128,7 @@ impl View {
             mode: if editing { Mode::Rename } else { Mode::Browse },
             reduced,
             drag_out_disabled: self.drag_out_disabled,
+            popup_icons: self.popup_icons,
             landing,
             ..Self::default()
         };
@@ -259,6 +261,13 @@ impl View {
     }
     fn compact(&self) -> bool {
         self.forming() || self.picking() || matches!(self.kind(), "library" | "target" | "error")
+    }
+    fn icon_scale(&self) -> f32 {
+        if self.compact() || self.popup_icons == 0 {
+            1.
+        } else {
+            self.popup_icons as f32 / 100.
+        }
     }
     fn center(&self, n: usize) -> Point {
         let y = if self.compact() {
@@ -494,11 +503,13 @@ impl View {
         }
         for (pos, &index) in self.current().iter().enumerate() {
             let (a, b) = self.center(pos);
-            if self.mode == Mode::Rename && (x - a + 28.).hypot(y - b + 27.) <= 14. {
+            if self.mode == Mode::Rename
+                && (x - a + 28. * self.icon_scale()).hypot(y - b + 27. * self.icon_scale()) <= 14.
+            {
                 return Some(Hit::Remove(index));
             }
             if (x - a).abs() <= 47.
-                && y >= b - 35.
+                && y >= b - (35. * self.icon_scale()).max(35.)
                 && y < b + if self.compact() { 51. } else { 60. }
             {
                 return Some(Hit::Item(index));
@@ -645,6 +656,7 @@ impl View {
                 x: pos.0,
                 y: pos.1,
                 scale,
+                icon_scale: self.icon_scale(),
                 opacity,
             });
         }
@@ -721,6 +733,40 @@ mod tests {
             Instant::now(),
         );
         v
+    }
+    #[test]
+    fn popup_icon_size_survives_open_refresh_and_reorder() {
+        for pct in [65, 100, 115] {
+            let mut v = View {
+                popup_icons: pct,
+                ..Default::default()
+            };
+            for op in [None, Some("refresh"), Some("reorder"), None] {
+                let now = Instant::now();
+                v.reset(panel(2).page, op, now);
+                let scene = v.scene(now);
+                assert_eq!(scene.tiles.len(), 2);
+                assert!(scene
+                    .tiles
+                    .iter()
+                    .all(|t| t.icon_scale == f32::from(pct) / 100.));
+            }
+        }
+    }
+    #[test]
+    fn popup_icon_size_tracks_edit_hit_area() {
+        let mut v = panel(2);
+        v.mode = Mode::Rename;
+        for pct in [65, 100, 115] {
+            v.popup_icons = pct;
+            let k = f32::from(pct) / 100.;
+            let now = Instant::now();
+            assert_eq!(v.scene(now).tiles[0].icon_scale, k);
+            assert_eq!(
+                v.hit((70. - 28. * k, 107. - 27. * k), now),
+                Some(Hit::Remove(0))
+            );
+        }
     }
     #[test]
     fn group_header_has_no_hidden_buttons_or_focus_stops() {

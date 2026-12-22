@@ -19,6 +19,9 @@ pub struct Settings {
     pub system_accent: bool,
     pub size: usize,
     pub radius: usize,
+    pub desktop_corner: u8,
+    pub desktop_icons: u8,
+    pub popup_icons: u8,
     pub labels: bool,
     pub animation: bool,
     pub wheel: bool,
@@ -30,7 +33,6 @@ pub struct Settings {
     pub auto_update: bool,
     pub close_outside: bool,
     pub single_click: bool,
-    pub side: usize,
     pub show_library: bool,
 }
 
@@ -45,6 +47,9 @@ impl Default for Settings {
             system_accent: false,
             size: 1,
             radius: 1,
+            desktop_corner: 24,
+            desktop_icons: 100,
+            popup_icons: 100,
             labels: true,
             animation: true,
             wheel: true,
@@ -56,7 +61,6 @@ impl Default for Settings {
             auto_update: true,
             close_outside: true,
             single_click: true,
-            side: 0,
             show_library: false,
         }
     }
@@ -80,6 +84,7 @@ pub struct IconStyle {
     pub bottom: u32,
     pub ink: u32,
     pub radius: u8,
+    pub icons: u8,
     pub transparency: u8,
     pub glass: bool,
 }
@@ -138,15 +143,15 @@ impl Settings {
         }
         self.transparency = self.transparency.min(100);
         self.blur = self.blur.min(60);
+        self.desktop_corner = self.desktop_corner.min(32);
+        self.desktop_icons = self.desktop_icons.clamp(60, 150);
+        self.popup_icons = self.popup_icons.clamp(65, 115);
         self.border_color = self.border_color.filter(|&rgb| rgb <= 0xffffff);
         if self.size >= ZOOM.len() {
             self.size = 1;
         }
         if self.radius >= CORNER.len() {
             self.radius = 1;
-        }
-        if self.side > 2 {
-            self.side = 0;
         }
         self
     }
@@ -168,13 +173,13 @@ impl Settings {
     }
 
     pub fn icon_style(&self) -> IconStyle {
-        // Keep 8–15 px of rounding even at Explorer's usual 48 px size.
         let p = THEMES.get(self.theme).copied().unwrap_or(THEMES[0]);
         IconStyle {
             top: p.top,
             bottom: p.bottom,
             ink: p.ink,
-            radius: 32 + self.corner() as u8,
+            radius: ((self.desktop_corner.min(32) as u16 * 256 + 50) / 100) as u8,
+            icons: self.desktop_icons.clamp(60, 150),
             transparency: self.transparency.min(100),
             glass: self.translucent(),
         }
@@ -259,6 +264,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn desktop_and_popup_dimensions_are_independent_and_persist() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut prefs = Settings::default();
+        let icon = prefs.icon_style();
+        prefs.radius = 0;
+        prefs.popup_icons = 115;
+        assert_eq!(prefs.icon_style(), icon);
+        prefs.desktop_corner = 0;
+        prefs.desktop_icons = 150;
+        assert_eq!(prefs.icon_style().radius, 0);
+        assert_eq!(prefs.corner(), 12.);
+        write_settings(&path, &prefs).unwrap();
+        assert_eq!(read_settings(&path).unwrap(), prefs);
+        prefs.desktop_icons = 0;
+        prefs.popup_icons = 255;
+        prefs.desktop_corner = 255;
+        let valid = prefs.validated();
+        assert_eq!(
+            (valid.desktop_corner, valid.desktop_icons, valid.popup_icons),
+            (32, 60, 115)
+        );
+    }
+    #[test]
     fn popup_border_round_trip_keeps_icon_and_old_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
@@ -308,7 +337,7 @@ mod tests {
         assert_eq!(read_settings(&path).unwrap(), Settings::default());
         fs::write(
             &path,
-            br#"{"theme":4,"labels":false,"side":9,"unknown":true}"#,
+            br#"{"theme":4,"labels":false,"side":2,"unknown":true}"#,
         )
         .unwrap();
         let settings = read_settings(&path).unwrap();
@@ -339,7 +368,6 @@ mod tests {
         assert_eq!(read_settings(&demo).unwrap(), Settings::default());
         write_settings(&demo, &Settings::default()).unwrap();
         prefs.radius = 2;
-        prefs.side = 1;
         write_settings(&real, &prefs).unwrap();
         assert_eq!(read_settings(&real).unwrap(), prefs);
         assert_eq!(read_settings(&demo).unwrap(), Settings::default());
@@ -352,7 +380,6 @@ mod tests {
             radius: 99,
             theme: usize::MAX,
             language: usize::MAX,
-            side: 3,
             ..Settings::default()
         };
         assert_eq!(prefs.palette(), THEMES[0]);

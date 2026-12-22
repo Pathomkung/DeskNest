@@ -8,7 +8,7 @@ use crate::{
 use std::{
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicI32, Ordering},
+        atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering},
         mpsc, Arc, Mutex, OnceLock, RwLock,
     },
     thread,
@@ -44,8 +44,10 @@ pub struct Control {
     pub tiles: Mutex<std::collections::HashMap<PathBuf, TileBounds>>,
     pub pending_positions: Mutex<std::collections::HashMap<PathBuf, (i32, i32)>>,
     grid: Arc<RwLock<Arc<Vec<Cell>>>>,
+    pub desktop_icons: AtomicU8,
     pub icon_half_width: AtomicI32,
     pub paused: AtomicBool,
+    pub animate_resize: AtomicBool,
     pub click_disabled: AtomicBool,
     pub confirm_drop: AtomicBool,
     pub stop: AtomicBool,
@@ -70,6 +72,7 @@ impl Control {
 }
 #[derive(Clone, Copy)]
 pub struct TileBounds {
+    pub extra: (i32, i32),
     pub center: (i32, i32),
     pub side: i32,
     pub width: i32,

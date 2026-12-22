@@ -29,15 +29,25 @@ use windows::{
             Ole::{OleInitialize, OleUninitialize, RevokeDragDrop},
             SystemServices::MK_CONTROL,
         },
-        UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+        UI::{
+            HiDpi::{GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI},
+            Input::KeyboardAndMouse::*,
+            WindowsAndMessaging::*,
+        },
     },
 };
 
+mod layout;
+mod motion;
+use layout::{Contents, Shape, SHAPES};
+use motion::{Frame, Motion};
 type Point = (i32, i32);
 const MASK: u32 = FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_SYSTEM.0;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
 struct Placement {
+    #[serde(default)]
+    shape: Shape,
     center: Point,
     original: u32,
     hidden: bool,
@@ -96,6 +106,7 @@ fn hide(g: &Groups, s: &Source, center: Point) -> Reply<()> {
             center,
             original,
             hidden: true,
+            shape: load(g, s).map_or(Shape::Compact, |p| p.shape),
         },
     )?;
     change(s, MASK)
@@ -192,6 +203,13 @@ fn caption(text: &str, width: i32, height: i32) -> WinResult<Vec<u8>> {
 }
 
 struct Tile {
+    motion: Option<Motion>,
+    loading: Option<mpsc::Receiver<Contents>>,
+    shape: Shape,
+    requested: Shape,
+    step: Point,
+    contents: Contents,
+    grip: bool,
     hwnd: HWND,
     source: Source,
     icon: PathBuf,
@@ -213,6 +231,27 @@ impl Drop for Tile {
     }
 }
 impl Tile {
+    fn extra(&self) -> Point {
+        self.shape.extra(self.step)
+    }
+    fn center(&self) -> Point {
+        let (dx, dy) = self.extra();
+        (self.at.0 + dx / 2, self.at.1 + dy / 2)
+    }
+    fn body(&self) -> Point {
+        let (dx, dy) = self.extra();
+        (self.side + dx, self.side + dy)
+    }
+    fn local(&self, pt: POINT) -> Point {
+        let (x, y) = self.origin();
+        (pt.x - x - (self.width - self.side) / 2, pt.y - y)
+    }
+    fn handle(&self, pt: POINT) -> bool {
+        let (u, v) = self.local(pt);
+        let (w, h) = self.body();
+        let size = (self.side / 4).clamp(6, 16);
+        (w - size..w).contains(&u) && (h - size..h).contains(&v)
+    }
     fn origin(&self) -> Point {
         (self.at.0 - self.width / 2, self.at.1 - self.side / 2)
     }
@@ -225,15 +264,43 @@ impl Tile {
         .into_rgba8())
     }
     fn draw(&self, preview: &image::RgbaImage, name: &str) -> Reply<()> {
-        let (w, h, n) = (self.width, self.height, self.side);
-        let img = crate::shortcut::scaled(preview.clone(), n as u32);
+        let size = self.body();
+        let img = if self.loading.is_some() && self.shape != Shape::Compact {
+            self.pending_preview(size)
+        } else {
+            self.contents.image(self.shape, size, preview)
+        };
+        self.present(&img, self.origin(), name)
+    }
+    // Preserve the current miniatures while the Shell fetches full-resolution icons.
+    fn pending_preview(&self, (w, h): Point) -> image::RgbaImage {
+        let mut img = crate::shortcut::panel(self.contents.style, w as u32, h as u32, false);
+        let icon = crate::shortcut::scaled(self.preview.clone(), self.side as u32);
+        image::imageops::overlay(
+            &mut img,
+            &icon,
+            ((w - self.side) / 2).into(),
+            ((h - self.side) / 2).into(),
+        );
+        img
+    }
+    fn present(&self, img: &image::RgbaImage, (x, y): Point, name: &str) -> Reply<()> {
+        let (nw, n) = (img.width() as i32, img.height() as i32);
+        let w = self.width - self.side + nw;
+        let h = self.height - self.side + n;
         let mask = caption(name, w, h - n).map_err(err)?;
-        let (x, y) = self.origin();
         dropzone::upload(self.hwnd, (x, y, x + w, y + h), |u, v| {
-            let i = u - (w - n) / 2;
+            let i = u - (w - nw) / 2;
             if v < n {
-                if !(0..n).contains(&i) {
+                if !(0..nw).contains(&i) {
                     return 0;
+                }
+                if self.grip
+                    && (nw - i + n - v == 9 || nw - i + n - v == 10 || nw - i + n - v == 14)
+                    && i <= nw - 3
+                    && v <= n - 3
+                {
+                    return 0xeeeeeeee;
                 }
                 let [r, g, b, a] = img.get_pixel(i as u32, v as u32).0;
                 let a = u32::from(a);
@@ -254,12 +321,124 @@ impl Tile {
         })
         .map_err(err)
     }
+    fn frame(&self) -> Frame {
+        Frame::new(
+            self.shape,
+            self.body(),
+            self.origin(),
+            self.contents.icon_percent(),
+        )
+    }
+    fn begin_motion(&mut self) {
+        if self.motion.is_none() {
+            self.motion = Some(Motion::new(self.frame(), Instant::now()));
+        }
+    }
+    fn settle(&mut self) {
+        let frame = self.frame();
+        if let Some(m) = self.motion.as_mut() {
+            m.aim(frame, false, Instant::now());
+        }
+    }
+    fn animate(&mut self, now: Instant) -> Reply<()> {
+        if let Some(rx) = self.loading.as_ref() {
+            match rx.try_recv() {
+                Ok(contents) => {
+                    self.contents = contents;
+                    self.loading = None;
+                    if self.motion.is_none() && self.shape != Shape::Compact {
+                        self.draw(&self.preview, &label(&self.source.path))?;
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.loading = None,
+                _ => {}
+            }
+        }
+        let Some((frame, done)) = self.motion.as_mut().and_then(|m| m.sample(now)) else {
+            return Ok(());
+        };
+        let name = label(&self.source.path);
+        if done {
+            self.motion = None;
+            return self.draw(&self.preview, &name);
+        }
+        let image = if self.loading.is_some() {
+            self.pending_preview(frame.size)
+        } else {
+            self.contents.compose(frame.size, &frame.slots, true)
+        };
+        self.present(&image, frame.origin, &name)
+    }
+    fn prepare(&mut self, groups: &Groups) {
+        if self.shape != Shape::Compact || self.loading.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.contents.style = groups.tile_style();
+        self.loading = Some(rx);
+        let g = groups.clone();
+        let s = self.source.clone();
+        thread::spawn(move || {
+            let mut contents = Contents::default();
+            if contents.refresh(&g, &s, true).is_ok() {
+                let _ = tx.send(contents);
+            }
+        });
+    }
+    fn commit_shape(
+        &mut self,
+        shape: Shape,
+        groups: &Groups,
+        control: &Control,
+        mut grid: desktop::SnapGrid,
+    ) -> Reply<()> {
+        let base = base_grid(&grid);
+        let (side, width) = local_grid(&mut grid, base, self.at);
+        reserve_others(&mut grid, control, Some(&self.source.path))?;
+        let at = work_area(self.at)
+            .and_then(|r| slot(self.at, r, width, side, shape, &grid))
+            .ok_or_else(|| crate::i18n::tr("พื้นที่ว่างไม่พอสำหรับขนาดนี้").to_owned())?;
+        let mut p = load(groups, &self.source).ok_or("DeskNest placement missing")?;
+        if shape != Shape::Compact && self.loading.is_none() && self.motion.is_none() {
+            self.contents.refresh(groups, &self.source, false)?;
+        }
+        if control.animate_resize.load(Relaxed) && shape != self.shape {
+            self.begin_motion();
+        }
+        let old = (self.shape, self.step, self.side, self.width, self.at);
+        self.layout(shape, grid.spacing, side, width, at)?;
+        p.shape = shape;
+        p.center = at;
+        if let Err(e) = save(groups, &self.source, p) {
+            let _ = self.layout(old.0, old.1, old.2, old.3, old.4);
+            return Err(e);
+        }
+        self.requested = shape;
+        self.preferred = at;
+        Ok(())
+    }
+    fn layout(&mut self, shape: Shape, step: Point, side: i32, width: i32, at: Point) -> Reply<()> {
+        let old = (self.shape, self.step);
+        if old == (shape, step) && (self.side, self.width, self.at) == (side, width, at) {
+            return Ok(());
+        }
+        self.shape = shape;
+        self.step = step;
+        if let Err(e) = self.resize(side, width, at) {
+            (self.shape, self.step) = old;
+            return Err(e);
+        }
+        Ok(())
+    }
     fn resize(&mut self, side: i32, width: i32, at: Point) -> Reply<()> {
         let old = (self.side, self.width, self.height, self.at);
         self.side = side;
         self.width = width;
-        self.height = side + caption_height(side);
+        self.height = side + caption_height(side, at);
         self.at = at;
+        if self.motion.is_some() {
+            return Ok(());
+        }
         // UpdateLayeredWindow replaces the pixels, size and hit area together.
         if let Err(e) = self.draw(&self.preview, &label(&self.source.path)) {
             (self.side, self.width, self.height, self.at) = old;
@@ -289,7 +468,7 @@ impl Tile {
         width: i32,
         instance: HINSTANCE,
     ) -> Reply<Self> {
-        let height = side + caption_height(side);
+        let height = side + caption_height(side, at);
         let preview = Self::load_preview(&icon)?;
         let hwnd = unsafe {
             CreateWindowExW(
@@ -310,6 +489,13 @@ impl Tile {
         .map_err(err)?;
         let (tx, drops) = mpsc::channel();
         let tile = Self {
+            motion: None,
+            loading: None,
+            shape: Shape::Compact,
+            requested: Shape::Compact,
+            step: (width, height),
+            contents: Contents::default(),
+            grip: false,
             hwnd,
             source,
             modified: fs::metadata(&icon)
@@ -331,12 +517,67 @@ impl Tile {
     }
 }
 
+// Explorer exposes one desktop view. Scale its lengths once, keeping all
+// Shell positions and monitor origins in physical virtual-desktop coordinates.
+fn monitor_dpi(at: Point) -> u32 {
+    unsafe {
+        let monitor = MonitorFromPoint(POINT { x: at.0, y: at.1 }, MONITOR_DEFAULTTONEAREST);
+        let (mut x, mut y) = (0, 0);
+        if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y).is_ok() && x > 0 {
+            x
+        } else {
+            GetDpiForSystem().max(1)
+        }
+    }
+}
+#[cfg(test)]
+pub(crate) fn test_monitors() -> Vec<(RECT, u32)> {
+    unsafe extern "system" fn record_monitor(
+        _: HMONITOR,
+        _: HDC,
+        r: *mut RECT,
+        data: LPARAM,
+    ) -> windows::core::BOOL {
+        let a = *r;
+        let p = (a.left, a.top);
+        if let Some(work) = work_area(p) {
+            (*(data.0 as *mut Vec<(RECT, u32)>)).push((work, monitor_dpi(p)));
+        }
+        true.into()
+    }
+    let mut screens = Vec::new();
+    unsafe {
+        EnumDisplayMonitors(
+            None,
+            None,
+            Some(record_monitor),
+            LPARAM((&raw mut screens) as isize),
+        )
+        .ok()
+        .unwrap();
+    }
+    screens
+}
+fn convert((size, x, y): (i32, i32, i32), from: u32, to: u32) -> (i32, i32, i32) {
+    let scale = |v: i32| ((v as i64 * to as i64 + from as i64 / 2) / from.max(1) as i64) as i32;
+    (scale(size), scale(x), scale(y))
+}
+fn local_grid(grid: &mut desktop::SnapGrid, base: (i32, i32, i32), at: Point) -> (i32, i32) {
+    let (size, x, y) = convert(base, unsafe { GetDpiForSystem() }.max(1), monitor_dpi(at));
+    grid.icon_size = size;
+    grid.spacing = (x, y);
+    dimensions(size, x)
+}
+fn base_grid(grid: &desktop::SnapGrid) -> (i32, i32, i32) {
+    (grid.icon_size, grid.spacing.0, grid.spacing.1)
+}
 fn dimensions(size: i32, spacing: i32) -> (i32, i32) {
-    let side = size.clamp(16, 512);
+    let side = size.clamp(12, 1024);
     (side, spacing.clamp(side + 2, side + 192))
 }
-fn caption_height(side: i32) -> i32 {
-    (side * 45 / 100).clamp(20, 38)
+fn caption_height(side: i32, at: Point) -> i32 {
+    let dpi = monitor_dpi(at) as i32;
+    (side * 45 / 100).clamp((20 * dpi + 48) / 96, (38 * dpi + 48) / 96)
 }
 fn work_area(at: Point) -> Option<RECT> {
     unsafe {
@@ -357,7 +598,7 @@ fn clamp(at: Point, w: i32, n: i32) -> Point {
     let y = r.top + n / 2;
     (
         at.0.clamp(x, (r.right - (w + 1) / 2).max(x)),
-        at.1.clamp(y, (r.bottom - (n + 1) / 2 - caption_height(n)).max(y)),
+        at.1.clamp(y, (r.bottom - (n + 1) / 2 - caption_height(n, at)).max(y)),
     )
 }
 
@@ -370,6 +611,16 @@ fn nearest_slot(
     side: i32,
     grid: &desktop::SnapGrid,
 ) -> Option<Point> {
+    slot(at, work, width, side, Shape::Compact, grid)
+}
+fn slot(
+    at: Point,
+    work: RECT,
+    width: i32,
+    side: i32,
+    shape: Shape,
+    grid: &desktop::SnapGrid,
+) -> Option<Point> {
     let (sx, sy) = grid.spacing;
     if sx < 16 || sy < 16 {
         return None;
@@ -378,12 +629,13 @@ fn nearest_slot(
     let mut best = i64::MAX;
     let start_x = work.left + sx / 2;
     let start_y = work.top + sy / 2;
-    let bottom = work.bottom - (side + 1) / 2 - caption_height(side);
+    let (dx, dy) = shape.extra(grid.spacing);
+    let bottom = work.bottom - dy - (side + 1) / 2 - caption_height(side, at);
     for y in (start_y..=bottom).step_by(sy as usize) {
         if y < work.top + side / 2 {
             continue;
         }
-        for x in (start_x..=work.right - (width + 1) / 2).step_by(sx as usize) {
+        for x in (start_x..=work.right - dx - (width + 1) / 2).step_by(sx as usize) {
             if x < work.left + width / 2 {
                 continue;
             }
@@ -393,8 +645,8 @@ fn nearest_slot(
                 continue;
             }
             if grid.occupied.iter().any(|&(ox, oy)| {
-                x.abs_diff(ox) < (sx / 2).max(side).min(sx) as u32
-                    && y.abs_diff(oy) < (sy / 2).max(side + 12).min(sy) as u32
+                ox.abs_diff(ox.clamp(x, x + dx)) < (sx / 2).max(side).min(sx) as u32
+                    && oy.abs_diff(oy.clamp(y, y + dy)) < (sy / 2).max(side + 12).min(sy) as u32
             }) {
                 continue;
             }
@@ -405,17 +657,35 @@ fn nearest_slot(
     closest
 }
 
+fn reserve(grid: &mut desktop::SnapGrid, at: Point, extra: Point) {
+    let (sx, sy) = grid.spacing;
+    for x in (0..=extra.0).step_by(sx.max(1) as usize) {
+        for y in (0..=extra.1).step_by(sy.max(1) as usize) {
+            grid.occupied.push((at.0 + x, at.1 + y))
+        }
+    }
+}
+fn reserve_others(
+    grid: &mut desktop::SnapGrid,
+    control: &Control,
+    except: Option<&Path>,
+) -> Reply<()> {
+    for (path, t) in control.tiles.lock().map_err(err)?.iter() {
+        if Some(path.as_path()) != except {
+            reserve(
+                grid,
+                (t.center.0 - t.extra.0 / 2, t.center.1 - t.extra.1 / 2),
+                t.extra,
+            );
+        }
+    }
+    Ok(())
+}
 pub fn new_group_slot(control: &Control, at: Point) -> Reply<Point> {
     let mut grid = desktop::snap_layout()?;
-    let (side, width) = dimensions(grid.icon_size, grid.spacing.0);
-    grid.occupied.extend(
-        control
-            .tiles
-            .lock()
-            .map_err(err)?
-            .values()
-            .map(|t| t.center),
-    );
+    let base = base_grid(&grid);
+    let (side, width) = local_grid(&mut grid, base, at);
+    reserve_others(&mut grid, control, None)?;
     grid.occupied.extend(
         control
             .pending_positions
@@ -434,6 +704,10 @@ struct Drag {
     start: Point,
     at: Point,
     moved: bool,
+    resizing: bool,
+    original: Shape,
+    metrics: (i32, i32, i32),
+    dpi: u32,
     grid: Option<mpsc::Receiver<desktop::SnapGrid>>,
 }
 struct Board {
@@ -446,19 +720,27 @@ struct Board {
 }
 impl Board {
     fn reflow(&mut self, mut grid: desktop::SnapGrid) -> Reply<()> {
-        let size = grid.icon_size;
-        let sx = grid.spacing.0;
-        let (side, width) = dimensions(size, sx);
+        let base @ (size, sx, _) = base_grid(&grid);
         let mut tiles: Vec<_> = self.tiles.iter_mut().collect();
-        tiles.sort_by_key(|(id, t)| (t.preferred, *id));
+        tiles.sort_by_key(|(id, t)| {
+            let (dx, dy) = t.requested.extra((1, 1));
+            (std::cmp::Reverse((dx + 1) * (dy + 1)), t.preferred, *id)
+        });
         for (_, t) in tiles {
-            let at = work_area(t.preferred)
-                .and_then(|r| nearest_slot(t.preferred, r, width, side, &grid))
-                .unwrap_or_else(|| clamp(t.preferred, width, side));
-            grid.occupied.push(at);
-            if (t.side, t.width, t.at) != (side, width, at) {
-                t.resize(side, width, at)?;
-            }
+            let (side, width) = local_grid(&mut grid, base, t.preferred);
+            let (sx, sy) = grid.spacing;
+            let find = |shape| {
+                work_area(t.preferred).and_then(|r| slot(t.preferred, r, width, side, shape, &grid))
+            };
+            let (shape, at) = match find(t.requested) {
+                Some(at) => (t.requested, at),
+                None => (
+                    Shape::Compact,
+                    find(Shape::Compact).unwrap_or_else(|| clamp(t.preferred, width, side)),
+                ),
+            };
+            reserve(&mut grid, at, shape.extra((sx, sy)));
+            t.layout(shape, (sx, sy), side, width, at)?;
         }
         self.control
             .icon_half_width
@@ -493,8 +775,15 @@ impl Board {
             };
             active.insert(id.clone());
             if let Some(tile) = self.tiles.get_mut(&id) {
+                if tile.motion.is_some() || tile.loading.is_some() {
+                    continue;
+                }
                 let modified = fs::metadata(&icon).map_err(err)?.last_write_time();
-                if tile.icon != icon || tile.modified != modified || tile.source.path != s.path {
+                let changed =
+                    tile.icon != icon || tile.modified != modified || tile.source.path != s.path;
+                let refreshed =
+                    tile.requested != Shape::Compact && tile.contents.refresh(g, &s, changed)?;
+                if changed || refreshed {
                     let caption = label(&s.path);
                     let preview = Tile::load_preview(&icon)?;
                     tile.draw(&preview, &caption)?;
@@ -523,7 +812,6 @@ impl Board {
                 layout = Some(desktop::items_with_metrics()?);
             }
             let (items, metrics) = layout.as_ref().unwrap();
-            let (side, width) = dimensions(metrics.icon_size, metrics.spacing_x);
             let hint = self
                 .control
                 .pending_positions
@@ -534,6 +822,12 @@ impl Board {
                 .or_else(|| load(g, &s).map(|p| p.center))
                 .or_else(|| items.iter().find(|i| i.path == s.path).map(|i| (i.x, i.y)));
             let Some(at) = at else { continue };
+            let (size, x, _) = convert(
+                (metrics.icon_size, metrics.spacing_x, metrics.spacing_y),
+                unsafe { GetDpiForSystem() },
+                monitor_dpi(at),
+            );
+            let (side, width) = dimensions(size, x);
             let mut tile = Tile::new(
                 s.clone(),
                 icon,
@@ -543,6 +837,10 @@ impl Board {
                 self.instance,
             )?;
             tile.preferred = at;
+            tile.requested = load(g, &s).map_or(Shape::Compact, |p| p.shape);
+            if tile.requested != Shape::Compact {
+                tile.contents.refresh(g, &s, true)?;
+            }
             if let Err(e) = hide(g, &s, at) {
                 let _ = restore(g, &s);
                 return Err(e);
@@ -561,9 +859,10 @@ impl Board {
             (
                 t.source.path.clone(),
                 crate::watch::TileBounds {
-                    center: t.at,
+                    center: t.center(),
                     side: t.side,
-                    width: t.width,
+                    extra: t.extra(),
+                    width: t.width + t.extra().0,
                 },
             )
         }));
@@ -575,6 +874,12 @@ impl Board {
         let cursor = msg.pt;
         match msg.message {
             WM_LBUTTONDOWN => {
+                if t.motion.take().is_some() {
+                    let _ = t.draw(&t.preview, &label(&t.source.path));
+                }
+                if t.handle(cursor) && self.control.animate_resize.load(Relaxed) {
+                    t.prepare(&self.groups);
+                }
                 unsafe {
                     SetCapture(t.hwnd);
                 }
@@ -583,10 +888,24 @@ impl Board {
                     start: (cursor.x, cursor.y),
                     at: t.at,
                     moved: false,
+                    resizing: t.handle(cursor),
+                    original: t.shape,
+                    metrics: (t.side, t.step.0, t.step.1),
+                    dpi: monitor_dpi(t.at),
                     grid: None,
                 });
             }
             WM_MOUSEMOVE | WM_LBUTTONUP => {
+                if msg.message == WM_MOUSEMOVE
+                    && self
+                        .drag
+                        .as_ref()
+                        .map_or_else(|| t.handle(cursor), |d| d.resizing)
+                {
+                    unsafe {
+                        let _ = SetCursor(LoadCursorW(None, IDC_SIZENWSE).ok());
+                    }
+                }
                 let Some(d) = self.drag.as_mut().filter(|d| d.hwnd == t.hwnd) else {
                     return;
                 };
@@ -602,9 +921,53 @@ impl Board {
                         d.grid = Some(rx);
                     }
                 }
-                if d.moved {
-                    let next = clamp((d.at.0 + dx, d.at.1 + dy), t.width, t.side);
-                    if t.at != next {
+                if d.moved && d.resizing {
+                    let candidate = d.original.dragged((dx, dy), t.step);
+                    if self.control.animate_resize.load(Relaxed) {
+                        let (sx, sy) = t.step;
+                        let (x, y) = d.original.extra(t.step);
+                        let size = (
+                            t.side + (x + dx).clamp(0, 3 * sx),
+                            t.side + (y + dy).clamp(0, sy),
+                        );
+                        let goal =
+                            Frame::new(candidate, size, t.origin(), t.contents.icon_percent());
+                        t.begin_motion();
+                        if let Some(m) = t.motion.as_mut() {
+                            m.aim(goal, true, Instant::now());
+                        }
+                        t.shape = candidate;
+                    } else if candidate != t.shape {
+                        if candidate != Shape::Compact && t.shape == Shape::Compact {
+                            let _ = t.contents.refresh(&self.groups, &t.source, false);
+                        }
+                        let _ = t.layout(candidate, t.step, t.side, t.width, d.at);
+                    }
+                } else if d.moved {
+                    let pt = (cursor.x, cursor.y);
+                    let dpi = monitor_dpi(pt);
+                    let (size, sx, sy) = convert(d.metrics, d.dpi, dpi);
+                    let (side, width) = dimensions(size, sx);
+                    let offset = |v: i32| (v as f64 * dpi as f64 / d.dpi as f64).round() as i32;
+                    let mut next = (
+                        pt.0 + offset(d.at.0 - d.start.0),
+                        pt.1 + offset(d.at.1 - d.start.1),
+                    );
+                    if let Some(r) = work_area(pt) {
+                        let (ex, ey) = t.shape.extra((sx, sy));
+                        let left = r.left + width / 2;
+                        let top = r.top + side / 2;
+                        next.0 = next
+                            .0
+                            .clamp(left, (r.right - ex - (width + 1) / 2).max(left));
+                        next.1 = next.1.clamp(
+                            top,
+                            (r.bottom - ey - (side + 1) / 2 - caption_height(side, pt)).max(top),
+                        );
+                    }
+                    if t.step != (sx, sy) || t.side != side {
+                        let _ = t.layout(t.shape, (sx, sy), side, width, next);
+                    } else if t.at != next {
                         t.at = next;
                         let _ = t.position();
                     }
@@ -619,44 +982,93 @@ impl Board {
                             .grid
                             .and_then(|rx| rx.try_recv().ok())
                             .or_else(|| desktop::snap_layout().ok());
-                        let snapped = grid.and_then(|mut grid| {
-                            let map = self.control.tiles.lock().ok()?;
-                            grid.occupied.extend(
-                                map.iter()
-                                    .filter(|(path, _)| **path != t.source.path)
-                                    .map(|(_, p)| p.center),
-                            );
-                            nearest_slot(t.at, work_area(t.at)?, t.width, t.side, &grid)
-                        });
-                        t.at = snapped.unwrap_or(drag.at);
-                        if snapped.is_some() {
-                            t.preferred = t.at;
+                        if drag.resizing {
+                            let result = grid
+                                .ok_or_else(|| "Desktop unavailable".to_string())
+                                .and_then(|grid| {
+                                    t.commit_shape(t.shape, &self.groups, &self.control, grid)
+                                });
+                            if let Err(e) = result {
+                                let _ = t.layout(drag.original, t.step, t.side, t.width, drag.at);
+                                t.settle();
+                                self.emit(Gesture::Error(e));
+                            } else {
+                                t.settle();
+                            }
+                            self.publish();
+                            return;
                         }
-                        let _ = t.position();
-                        if let Some(mut p) = load(&self.groups, &t.source) {
-                            p.center = t.at;
-                            let _ = save(&self.groups, &t.source, p);
+                        let snapped = grid.and_then(|mut grid| {
+                            let base = base_grid(&grid);
+                            let (side, width) = local_grid(&mut grid, base, t.at);
+                            reserve_others(&mut grid, &self.control, Some(&t.source.path)).ok()?;
+                            let at = slot(t.at, work_area(t.at)?, width, side, t.shape, &grid)?;
+                            Some((at, grid.spacing, side, width))
+                        });
+                        if let Some((at, step, side, width)) = snapped {
+                            if t.layout(t.shape, step, side, width, at).is_ok() {
+                                t.preferred = at;
+                                if let Some(mut p) = load(&self.groups, &t.source) {
+                                    p.center = at;
+                                    let _ = save(&self.groups, &t.source, p);
+                                }
+                            }
+                        } else {
+                            let (side, x, y) = drag.metrics;
+                            let _ = t.layout(t.shape, (x, y), side, dimensions(side, x).1, drag.at);
                         }
                         self.publish();
                     } else if !self.control.click_disabled.load(Relaxed)
                         && t.source.verify().is_ok()
                     {
-                        let click = Gesture::Selected(t.source.path.clone(), t.at.0, t.at.1);
+                        if let Some(path) = t.contents.direct(t.shape, t.body(), t.local(cursor)) {
+                            if path.parent() == Some(t.source.path.as_path()) {
+                                let sink = self.sink.clone();
+                                thread::spawn(move || {
+                                    if let Err(e) = crate::files::open(&path) {
+                                        let _ =
+                                            sink.send(Command::Show(Show::Tile(Gesture::Error(e))));
+                                    }
+                                });
+                                return;
+                            }
+                        }
+                        let (x, y) = t.center();
+                        let click = Gesture::Selected(t.source.path.clone(), x, y);
                         self.emit(click);
                     }
                 }
             }
             WM_RBUTTONUP if t.source.verify().is_ok() => {
-                if !self.groups.is_empty_group(&t.source) {
-                    let _ = crate::files::open(&t.source.path);
-                    return;
+                if self.control.animate_resize.load(Relaxed) {
+                    t.prepare(&self.groups);
                 }
-                match crate::tray::menu(
-                    t.hwnd,
-                    cursor.x,
-                    cursor.y,
-                    &[(1, "เปิดโฟลเดอร์ใน Explorer"), (0, ""), (2, "ลบกลุ่มเปล่า…")],
-                ) {
+                let mut items = vec![
+                    (10, "1 × 1"),
+                    (11, "2 × 1"),
+                    (12, "1 × 2"),
+                    (13, "2 × 2"),
+                    (14, "4 × 2"),
+                    (0, ""),
+                    (1, "เปิดโฟลเดอร์ใน Explorer"),
+                ];
+                if self.groups.is_empty_group(&t.source) {
+                    items.push((2, "ลบกลุ่มเปล่า…"));
+                }
+                match crate::tray::popup(t.hwnd, cursor.x, cursor.y, &items, |id| {
+                    id == 10 + t.shape as u32
+                }) {
+                    Some(id @ 10..=14) => {
+                        let shape = SHAPES[(id - 10) as usize];
+                        let result = desktop::snap_layout().and_then(|grid| {
+                            t.commit_shape(shape, &self.groups, &self.control, grid)
+                        });
+                        t.settle();
+                        if let Err(e) = result {
+                            self.emit(Gesture::Error(e));
+                        }
+                        self.publish();
+                    }
                     Some(1) => {
                         let _ = crate::files::open(&t.source.path);
                     }
@@ -684,7 +1096,12 @@ impl Board {
         }) {
             let drag = self.drag.take().unwrap();
             if let Some(t) = self.tiles.values_mut().find(|t| t.hwnd == drag.hwnd) {
-                t.at = drag.at;
+                if drag.resizing {
+                    let _ = t.layout(drag.original, t.step, t.side, t.width, drag.at);
+                    t.settle();
+                }
+                let (side, x, y) = drag.metrics;
+                let _ = t.layout(drag.original, (x, y), side, dimensions(side, x).1, drag.at);
                 let _ = t.position();
                 unsafe {
                     if GetCapture() == t.hwnd {
@@ -711,13 +1128,40 @@ impl Board {
                 });
             }
         }
+        let now = Instant::now();
+        let percent = self.control.desktop_icons.load(Relaxed);
+        for t in self.tiles.values_mut() {
+            if t.shape != Shape::Compact
+                && t.motion.is_none()
+                && t.loading.is_none()
+                && t.contents.set_icon_percent(percent)
+            {
+                let _ = t.draw(&t.preview, &label(&t.source.path));
+            }
+            if t.animate(now).is_err() {
+                t.motion = None;
+                let _ = t.draw(&t.preview, &label(&t.source.path));
+            }
+        }
+        let mut pt = POINT::default();
+        if self.drag.is_none() && unsafe { GetCursorPos(&mut pt) }.is_ok() {
+            for t in self.tiles.values_mut() {
+                let (x, y) = t.local(pt);
+                let (w, h) = t.body();
+                let hovered = (0..w).contains(&x) && (0..h).contains(&y);
+                if hovered != t.grip && t.motion.is_none() {
+                    t.grip = hovered;
+                    let _ = t.draw(&t.preview, &label(&t.source.path));
+                }
+            }
+        }
         for tile in self.tiles.values() {
             while let Ok((paths, x, y)) = tile.drops.try_recv() {
                 if !self.control.paused.load(Relaxed) && tile.source.verify().is_ok() {
                     self.emit(Gesture::Drop {
                         paths,
                         targets: vec![tile.source.path.clone()],
-                        anchor: tile.at,
+                        anchor: tile.center(),
                         release: (x, y),
                     });
                 }
@@ -839,7 +1283,23 @@ pub fn start(
                                 Ok(metrics) => {
                                     // Keep rendering at wheel speed. Query Shell positions off-thread,
                                     // then repeat after Explorer has finished arranging the icons.
-                                    let changed = last_metrics != Some(metrics);
+                                    let changed = last_metrics != Some(metrics)
+                                        || (!fast
+                                            && board.tiles.values().any(|t| {
+                                                let (s, x, y) = convert(
+                                                    metrics,
+                                                    GetDpiForSystem(),
+                                                    monitor_dpi(t.preferred),
+                                                );
+                                                t.step != (x, y)
+                                                    || t.side != dimensions(s, x).0
+                                                    || work_area(t.preferred).is_some_and(|r| {
+                                                        t.at.0 < r.left
+                                                            || t.at.0 >= r.right
+                                                            || t.at.1 < r.top
+                                                            || t.at.1 >= r.bottom
+                                                    })
+                                            }));
                                     let due = settle.is_some_and(|deadline| now >= deadline);
                                     if changed || due {
                                         board.control.refresh.store(true, Relaxed);
@@ -909,7 +1369,9 @@ pub fn start(
                     }
                     MsgWaitForMultipleObjectsEx(
                         None,
-                        if board.drag.is_some() {
+                        if board.tiles.values().any(|t| t.motion.is_some()) {
+                            5
+                        } else if board.drag.is_some() {
                             7
                         } else if fast {
                             12
@@ -961,6 +1423,41 @@ mod tests {
             nearest_slot((1919, 1039), work, 76, 48, &grid),
             Some((1862, 931))
         );
+    }
+    #[test]
+    fn desktop_metrics_scale_once_with_monitor_dpi() {
+        let base = (60, 76, 114);
+        assert_eq!(convert(base, 96, 96), base);
+        assert_eq!(convert(base, 96, 168), (105, 133, 200));
+        assert_eq!(convert((105, 133, 200), 168, 96), base);
+        assert_eq!(convert((80, 108, 140), 120, 180), (120, 162, 210));
+    }
+    #[test]
+    fn multi_cell_grid_reserves_every_cell_and_rejects_partial_fit() {
+        let work = RECT {
+            left: 0,
+            top: 0,
+            right: 304,
+            bottom: 196,
+        };
+        let mut grid = desktop::SnapGrid {
+            icon_size: 48,
+            spacing: (76, 98),
+            occupied: vec![],
+        };
+        let first = (38, 49);
+        assert_eq!(slot(first, work, 76, 48, Shape::Wide, &grid), Some(first));
+        grid.occupied.push((266, 147));
+        assert_eq!(slot(first, work, 76, 48, Shape::Wide, &grid), None);
+        reserve(&mut grid, first, Shape::Square.extra((76, 98)));
+        assert_eq!(slot(first, work, 76, 48, Shape::Square, &grid), None);
+        assert_eq!(
+            slot(first, work, 76, 48, Shape::Vertical, &grid),
+            Some((190, 49))
+        );
+        let old: Placement =
+            serde_json::from_str(r#"{"center":[38,49],"hidden":true,"original":0}"#).unwrap();
+        assert_eq!(old.shape, Shape::Compact);
     }
     #[test]
     fn snap_supports_negative_monitors_custom_spacing_and_full_grid() {
@@ -1087,7 +1584,7 @@ mod tests {
                 assert_eq!(t.hwnd, hwnd);
                 assert_eq!(
                     (rect.right - rect.left, rect.bottom - rect.top),
-                    (w, n + caption_height(n))
+                    (w, n + caption_height(n, t.at))
                 );
                 assert_eq!((rect.left + w / 2, rect.top + n / 2), t.at);
                 assert_eq!(load(&board.groups, &s).unwrap().center, (160, 240));
@@ -1133,6 +1630,83 @@ mod tests {
             );
             assert_eq!(load(&board.groups, &s).unwrap().center, snapped);
             assert_eq!(board.control.anchor(&s.path), Some(snapped));
+            let grid = desktop::SnapGrid {
+                icon_size: 48,
+                spacing: (76, 98),
+                occupied: vec![],
+            };
+            board.control.animate_resize.store(true, Relaxed);
+            for shape in [
+                Shape::Horizontal,
+                Shape::Vertical,
+                Shape::Wide,
+                Shape::Compact,
+                Shape::Square,
+            ] {
+                let t = &board.tiles[&s.id];
+                let (x, y) = t.origin();
+                let (w, h) = t.body();
+                let start = (x + 14 + w - 5, y + h - 5);
+                let (dx, dy) = t.extra();
+                let (ex, ey) = shape.extra(grid.spacing);
+                board.input(&event(WM_LBUTTONDOWN, start.0, start.1));
+                let (tx, rx_grid) = mpsc::channel();
+                tx.send(grid.clone()).unwrap();
+                board.drag.as_mut().unwrap().grid = Some(rx_grid);
+                board.input(&event(WM_MOUSEMOVE, start.0 + ex - dx, start.1 + ey - dy));
+                let mid = Instant::now() + Duration::from_millis(14);
+                board.tiles.get_mut(&s.id).unwrap().animate(mid).unwrap();
+                let mut partial = RECT::default();
+                GetWindowRect(hwnd, &mut partial).unwrap();
+                let actual = partial.right - partial.left - 76;
+                if dx != ex {
+                    assert!(actual > dx.min(ex) && actual < dx.max(ex));
+                }
+                board.input(&event(WM_LBUTTONUP, start.0 + ex - dx, start.1 + ey - dy));
+                board
+                    .tiles
+                    .get_mut(&s.id)
+                    .unwrap()
+                    .animate(mid + Duration::from_millis(200))
+                    .unwrap();
+                let t = &board.tiles[&s.id];
+                assert!(t.motion.is_none());
+                assert_eq!(t.shape, shape);
+                assert_eq!(load(&board.groups, &s).unwrap().shape, shape);
+                let mut bounds = RECT::default();
+                GetWindowRect(hwnd, &mut bounds).unwrap();
+                assert_eq!(
+                    (bounds.right - bounds.left, bounds.bottom - bounds.top),
+                    (76 + ex, 48 + caption_height(48, t.at) + ey)
+                );
+                assert_eq!(board.control.anchor(&s.path), Some(t.center()));
+            }
+            // Drag a temporary native tile over every active monitor. Explorer
+            // and the user's groups stay untouched.
+            let mut monitors = test_monitors();
+            monitors.sort_by_key(|(_, dpi)| std::cmp::Reverse(*dpi));
+            for (r, dpi) in monitors {
+                let dest = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+                let t = &board.tiles[&s.id];
+                let start = t.at;
+                board.input(&event(WM_LBUTTONDOWN, start.0, start.1));
+                let (tx, rx_grid) = mpsc::channel();
+                tx.send(grid.clone()).unwrap();
+                board.drag.as_mut().unwrap().grid = Some(rx_grid);
+                board.input(&event(WM_MOUSEMOVE, dest.0, dest.1));
+                let (n, x, y) = convert((48, 76, 98), GetDpiForSystem(), dpi);
+                assert_eq!(board.tiles[&s.id].side, n);
+                board.input(&event(WM_LBUTTONUP, dest.0, dest.1));
+                let t = &board.tiles[&s.id];
+                assert_eq!(t.step, (x, y));
+                let mut rect = RECT::default();
+                GetWindowRect(hwnd, &mut rect).unwrap();
+                assert_eq!(rect.right - rect.left, 2 * x);
+                assert_eq!(rect.bottom - rect.top, n + y + caption_height(n, t.at));
+                assert_eq!(board.control.anchor(&s.path), Some(t.center()));
+                eprintln!("Monitor {dpi} dpi, tile {rect:?}");
+            }
+            let anchor = board.tiles[&s.id].center();
             let renamed = board.groups.rename(&s, "DeskNest renamed sample").unwrap();
             board.sync().unwrap();
             let mut title = [0u16; 64];
@@ -1141,7 +1715,8 @@ mod tests {
                 String::from_utf16_lossy(&title[..length as usize]),
                 label(&renamed.path)
             );
-            assert_eq!(board.control.anchor(&renamed.path), Some(snapped));
+            assert_eq!(board.control.anchor(&renamed.path), Some(anchor));
+            assert_eq!(load(&board.groups, &renamed).unwrap().shape, Shape::Square);
             restore(&board.groups, &renamed).unwrap();
             drop(board);
             assert!(!IsWindow(Some(hwnd)).as_bool());
@@ -1154,8 +1729,9 @@ mod tests {
     #[ignore = "read only, checks the running Desktop widgets"]
     fn inspect_tiles() {
         let mut grid = desktop::snap_layout().unwrap();
+        let base = base_grid(&grid);
         let g = crate::engine::Engine::desktop_groups().unwrap();
-        let (icons, metrics) = desktop::items_with_metrics().unwrap();
+        let (icons, _) = desktop::items_with_metrics().unwrap();
         for e in g.groups().unwrap() {
             let s = g.group(&e.path).unwrap();
             if !managed(&g, &s) {
@@ -1176,18 +1752,29 @@ mod tests {
                     FindWindowW(w!("DeskNest.Tile"), &HSTRING::from(label(&s.path))).unwrap();
                 let mut bounds = RECT::default();
                 GetWindowRect(hwnd, &mut bounds).unwrap();
-                let (side, width) = dimensions(metrics.icon_size, metrics.spacing_x);
+                let (side, width) = local_grid(&mut grid, base, p.center);
+                let extra = p.shape.extra(grid.spacing);
                 assert_eq!(
                     (bounds.right - bounds.left, bounds.bottom - bounds.top),
-                    (width, side + caption_height(side))
+                    (
+                        width + extra.0,
+                        side + caption_height(side, p.center) + extra.1
+                    )
                 );
                 assert!(IsWindowVisible(hwnd).as_bool());
                 let center = (bounds.left + width / 2, bounds.top + side / 2);
                 assert_eq!(
-                    nearest_slot(center, work_area(center).unwrap(), width, side, &grid),
+                    slot(
+                        center,
+                        work_area(center).unwrap(),
+                        width,
+                        side,
+                        p.shape,
+                        &grid
+                    ),
                     Some(center)
                 );
-                grid.occupied.push(center);
+                reserve(&mut grid, center, extra);
                 let hit = WindowFromPoint(POINT {
                     x: center.0,
                     y: center.1,

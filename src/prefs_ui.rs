@@ -22,7 +22,9 @@ const MUTED: u32 = 0xbebec3;
 const CYAN: u32 = 0x42e0e4;
 const BLACK: u32 = 0x101516;
 const COLUMNS: usize = 6;
-const PAGES: [(&str, &str, &str, u32); 6] = [
+mod guide;
+const GUIDE: usize = 5;
+const PAGES: [(&str, &str, &str, u32); 7] = [
     (
         "ทั่วไป",
         "เลือกสิ่งที่ให้ DeskNest ทำเมื่อเปิดโปรแกรมและใช้งาน Desktop",
@@ -43,7 +45,7 @@ const PAGES: [(&str, &str, &str, u32); 6] = [
     ),
     (
         "หน้าต่างกลุ่ม",
-        "ปรับขนาด มุม สีขอบ และตำแหน่งที่เปิดข้างไอคอน",
+        "ปรับขนาด มุม สีขอบ และภาพเคลื่อนไหว",
         "\u{e8a7}",
         0xb38cff,
     ),
@@ -52,6 +54,12 @@ const PAGES: [(&str, &str, &str, u32); 6] = [
         "ใช้คำสั่งเหล่านี้เมื่อหน้าต่างกลุ่มเปิดอยู่",
         "\u{e765}",
         0x56c1ff,
+    ),
+    (
+        "วิธีใช้งาน",
+        "จัดกลุ่มบน Desktop ใน 3 ขั้นตอน",
+        "\u{e897}",
+        0x62d9ed,
     ),
     (
         "ข้อมูลและเกี่ยวกับ",
@@ -73,28 +81,50 @@ pub enum Action {
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Slider {
+    DesktopCorner,
+    DesktopIcons,
+    PopupIcons,
     Transparency,
     Blur,
 }
 impl Slider {
+    fn minimum(self) -> u8 {
+        match self {
+            Self::DesktopIcons => 60,
+            Self::PopupIcons => 65,
+            _ => 0,
+        }
+    }
+    fn fraction(self, value: u8) -> f32 {
+        f32::from(value.saturating_sub(self.minimum())) / f32::from(self.max() - self.minimum())
+    }
     fn max(self) -> u8 {
         match self {
+            Self::DesktopCorner => 32,
+            Self::DesktopIcons => 150,
+            Self::PopupIcons => 115,
             Self::Transparency => 100,
             Self::Blur => 60,
         }
     }
     fn value(self, s: &Settings) -> u8 {
         match self {
+            Self::DesktopCorner => s.desktop_corner,
+            Self::DesktopIcons => s.desktop_icons,
+            Self::PopupIcons => s.popup_icons,
             Self::Transparency => s.transparency,
             Self::Blur => s.blur,
         }
     }
     fn set(self, s: &mut Settings, value: u8) -> Action {
-        let value = value.min(self.max());
+        let value = value.clamp(self.minimum(), self.max());
         if value == self.value(s) {
             return Action::None;
         }
         match self {
+            Self::DesktopCorner => s.desktop_corner = value,
+            Self::DesktopIcons => s.desktop_icons = value,
+            Self::PopupIcons => s.popup_icons = value,
             Self::Transparency => s.transparency = value,
             Self::Blur => s.blur = value,
         }
@@ -125,7 +155,7 @@ struct Drag {
 impl Drag {
     fn begin(slider: Slider, track: Area, x: f32, prefs: &Settings) -> Self {
         let value = slider.value(prefs);
-        let knob = track.0 + track.2 * f32::from(value) / f32::from(slider.max());
+        let knob = track.0 + track.2 * slider.fraction(value);
         let offset = if (x - knob).abs() <= 8. { x - knob } else { 0. };
         let mut drag = Self {
             slider,
@@ -144,7 +174,8 @@ impl Drag {
         } else {
             ((x - self.offset - self.track.0) / self.track.2).clamp(0., 1.)
         };
-        let next = (fraction * f32::from(self.slider.max())).round() as u8;
+        let next = self.slider.minimum()
+            + (fraction * f32::from(self.slider.max() - self.slider.minimum())).round() as u8;
         let changed = next != self.value;
         self.value = next;
         changed
@@ -153,6 +184,7 @@ impl Drag {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Hit {
+    Playback,
     Language(usize),
     Github,
     Check,
@@ -162,7 +194,6 @@ enum Hit {
     Slider(Slider),
     Size(usize),
     Corner(usize),
-    Side(usize),
     Accent,
     Border,
     AutoBorder,
@@ -217,7 +248,6 @@ impl Hit {
             Self::Slider(_) => return Action::None,
             Self::Size(i) => s.size = i,
             Self::Corner(i) => s.radius = i,
-            Self::Side(i) => s.side = i,
             Self::Library => return Action::Library,
             Self::Reset => return Action::Reset,
             _ => {
@@ -276,8 +306,10 @@ enum Font {
     Mini,
     Icon,
     Mark,
+    Instruction,
 }
 struct Surface {
+    guide: Option<guide::Guide>,
     target: ID2D1HwndRenderTarget,
     solid: ID2D1SolidColorBrush,
 }
@@ -302,7 +334,11 @@ impl Surface {
                 })?;
             target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let solid = target.CreateSolidColorBrush(&rgb(WHITE, 1.), None)?;
-            Ok(Self { target, solid })
+            Ok(Self {
+                target,
+                solid,
+                guide: None,
+            })
         }
     }
     fn brush(&self, c: u32, a: f32) -> &ID2D1SolidColorBrush {
@@ -310,7 +346,47 @@ impl Surface {
         &self.solid
     }
 }
+struct Layout {
+    scale: f32,
+    height: f32,
+    left: f32,
+    width: f32,
+    limit: f32,
+}
+impl Layout {
+    fn new(w: f32, h: f32, dpi: u32, tab: usize) -> Self {
+        let native = dpi.max(48) as f32 / 96.;
+        // Size text in DIPs, grow with large windows, and keep enough width
+        // for the border controls when the sidebar collapses.
+        let scale = native
+            .max((w / 1130.).min(h / 666.).min(native * 1.5))
+            .min(w / 704.)
+            .min(h / 384.)
+            .max(0.05);
+        let (width, height) = (w / scale, h / scale);
+        let (left, right) = if width < 900. {
+            (76., 16.)
+        } else {
+            (246., 34.)
+        };
+        let bottom = [608., 644., 530., 728., 631., 618., 623.][tab];
+        Self {
+            scale,
+            height,
+            left,
+            width: width - left - right,
+            limit: (bottom + 16. - height).max(0.),
+        }
+    }
+}
+
 pub struct Ui {
+    playing: bool,
+    advance: bool,
+    scroll: f32,
+    limit: f32,
+    viewport: f32,
+    last_tab: usize,
     hwnd: HWND,
     demo: bool,
     factory: ID2D1Factory,
@@ -338,6 +414,7 @@ impl Ui {
                 (10.5, false, false),
                 (17., false, true),
                 (13., false, true),
+                (13.5, false, false),
             ] {
                 let f = text.CreateTextFormat(
                     if icons {
@@ -357,7 +434,11 @@ impl Ui {
                     w!("th-TH"),
                 )?;
                 f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-                f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                f.SetWordWrapping(if fonts.len() == Font::Instruction as usize {
+                    DWRITE_WORD_WRAPPING_WRAP
+                } else {
+                    DWRITE_WORD_WRAPPING_NO_WRAP
+                })?;
                 fonts.push(f);
             }
             Ok(Self {
@@ -367,6 +448,12 @@ impl Ui {
                 surface: None,
                 fonts,
                 scale: 1.,
+                playing: false,
+                advance: false,
+                scroll: 0.,
+                limit: 0.,
+                viewport: 0.,
+                last_tab: 1,
                 tab: 1,
                 targets: Vec::new(),
                 hover: None,
@@ -395,17 +482,39 @@ impl Ui {
             width: r.right as u32,
             height: r.bottom as u32,
         };
-        self.scale = (unsafe { GetDpiForWindow(self.hwnd) } as f32 / 96.)
-            .min(r.right as f32 / 900.)
-            .min(r.bottom as f32 / 650.)
-            .max(0.1);
-        let width = r.right as f32 / self.scale;
-        let height = r.bottom as f32 / self.scale;
+        let layout = Layout::new(
+            r.right as f32,
+            r.bottom as f32,
+            unsafe { GetDpiForWindow(self.hwnd) },
+            self.tab,
+        );
+        self.scale = layout.scale;
+        if self.tab != self.last_tab {
+            self.scroll = 0.;
+            self.last_tab = self.tab;
+            self.playing = self.tab == GUIDE && prefs.animation && guide::motion_enabled();
+            self.advance = false;
+        }
+        self.limit = layout.limit;
+        self.viewport = layout.height;
+        self.scroll = self.scroll.min(self.limit);
         for _ in 0..2 {
             if self.surface.is_none() {
                 self.surface = Some(Surface::new(&self.factory, self.hwnd, size)?);
             }
-            let surface = self.surface.as_ref().unwrap();
+            let surface = self.surface.as_mut().unwrap();
+            if self.tab == GUIDE {
+                if surface.guide.is_none() {
+                    surface.guide = Some(guide::Guide::new(&surface.target)?);
+                } else if self.advance && self.playing {
+                    if let Some(g) = &mut surface.guide {
+                        g.tick(&surface.target)?;
+                    }
+                }
+                self.advance = false;
+            } else {
+                surface.guide = None;
+            }
             let target = &surface.target;
             self.targets.clear();
             let result = unsafe {
@@ -416,15 +525,16 @@ impl Ui {
                 target.BeginDraw();
                 target.Clear(Some(&rgb(BG, 1.)));
                 let mut frame = Frame {
+                    playing: self.playing,
                     surface,
                     fonts: &self.fonts,
                     targets: &mut self.targets,
                     hover: self.hover,
                     focus: self.focus,
-                    x: 246. + ((width - 246. - 34. - 820.) * 0.5).max(0.),
-                    width: (width - 246. - 34.).min(820.),
+                    x: layout.left,
+                    width: layout.width,
                 };
-                frame.draw(prefs, self.tab, height, self.demo);
+                frame.draw(prefs, self.tab, &layout, self.scroll, self.demo);
                 target.EndDraw(None, None)
             };
             match result {
@@ -433,6 +543,29 @@ impl Ui {
             }
         }
         Err(D2DERR_RECREATE_TARGET.into())
+    }
+    pub fn scroll(&mut self, delta: f32) -> bool {
+        if self.drag.is_some() {
+            return false;
+        }
+        let next = (self.scroll + delta).clamp(0., self.limit);
+        if next == self.scroll {
+            return false;
+        }
+        self.scroll = next;
+        self.hover = None;
+        true
+    }
+    fn focus_index(&mut self, index: usize) {
+        let (hit, area) = self.targets[index];
+        self.focus = Some(hit);
+        if !matches!(hit, Hit::Tab(_)) {
+            if area.1 < 8. {
+                self.scroll(area.1 - 8.);
+            } else if area.1 + area.3 > self.viewport - 8. {
+                self.scroll(area.1 + area.3 - self.viewport + 8.);
+            }
+        }
     }
     fn at(&self, x: i32, y: i32) -> Option<Hit> {
         self.targets
@@ -461,6 +594,13 @@ impl Ui {
         self.drag = Some(Drag::begin(slider, area.inset(10.), x, prefs));
         true
     }
+    pub fn icon_preview(&self) -> (Option<u8>, Option<u8>) {
+        match self.drag {
+            Some(d) if d.slider == Slider::DesktopIcons => (Some(d.value), None),
+            Some(d) if d.slider == Slider::PopupIcons => (None, Some(d.value)),
+            _ => (None, None),
+        }
+    }
     pub fn dragging(&self) -> bool {
         self.drag.is_some()
     }
@@ -479,10 +619,23 @@ impl Ui {
         self.hover = self.at(x, y);
         drag.slider.set(prefs, drag.value)
     }
+    pub fn playing(&self) -> bool {
+        self.tab == GUIDE && self.playing
+    }
+    pub fn tick(&mut self) {
+        self.advance = true;
+    }
+    fn activate(&mut self, hit: Hit, prefs: &mut Settings) -> Action {
+        if hit == Hit::Playback {
+            self.playing = !self.playing;
+            return Action::None;
+        }
+        hit.run(prefs, &mut self.tab)
+    }
     pub fn click(&mut self, x: i32, y: i32, prefs: &mut Settings) -> Action {
         self.focus = None;
         if let Some(h) = self.at(x, y) {
-            h.run(prefs, &mut self.tab)
+            self.activate(h, prefs)
         } else {
             Action::None
         }
@@ -508,13 +661,15 @@ impl Ui {
             .unwrap_or(0);
         let total = self.targets.len();
         let step = match k {
-            VK_RETURN | VK_SPACE => return focus.run(prefs, &mut self.tab),
+            VK_RETURN | VK_SPACE => return self.activate(focus, prefs),
             VK_HOME => {
-                self.focus = Some(self.targets[0].0);
+                self.focus_index(0);
+                self.scroll = 0.;
                 return Action::None;
             }
             VK_END => {
-                self.focus = Some(self.targets[total - 1].0);
+                self.focus_index(total - 1);
+                self.scroll = self.limit;
                 return Action::None;
             }
             VK_UP | VK_DOWN if matches!(focus, Hit::Tab(_)) => {
@@ -535,12 +690,13 @@ impl Ui {
             }
             _ => return Action::None,
         };
-        self.focus = Some(self.targets[(idx as i32 + step).rem_euclid(total as i32) as usize].0);
+        self.focus_index((idx as i32 + step).rem_euclid(total as i32) as usize);
         Action::None
     }
 }
 
 struct Frame<'a> {
+    playing: bool,
     surface: &'a Surface,
     fonts: &'a [IDWriteTextFormat],
     targets: &'a mut Vec<(Hit, Area)>,
@@ -622,7 +778,7 @@ impl Frame<'_> {
     // Render the same wallpaper twice, once sharp and once through the
     // rounded lens. Widening each edge models the blur without sampling
     // the user's actual screen during a settings adjustment.
-    fn wallpaper(&self, bounds: Area, radius: f32, mid: f32, dir: f32, blur: f32) {
+    fn wallpaper(&self, bounds: Area, radius: f32, mid: f32, blur: f32) {
         self.fill(bounds, radius, 0x14243a);
         for (x, y, size, color, alpha) in [
             (-280., 224., 117., 0x116c84, 0.86),
@@ -653,7 +809,7 @@ impl Frame<'_> {
                     .and_then(|stops| {
                         target.CreateRadialGradientBrush(
                             &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                                center: p(mid + x * dir, y),
+                                center: p(mid + x, y),
                                 gradientOriginOffset: p(0., 0.),
                                 radiusX: outer,
                                 radiusY: outer,
@@ -722,22 +878,26 @@ impl Frame<'_> {
             );
         }
     }
-    fn draw(&mut self, s: &Settings, tab: usize, h: f32, demo: bool) {
-        self.logo(24., 26., 34.);
-        self.text("DeskNest", Font::Strong, Area(70., 19., 150., 28.), WHITE);
-        self.text(
-            if demo {
-                "ตั้งค่าโหมดทดลอง"
-            } else {
-                "การตั้งค่า"
-            },
-            Font::Hint,
-            Area(70., 41., 145., 22.),
-            MUTED,
-        );
+    fn draw(&mut self, s: &Settings, tab: usize, layout: &Layout, scroll: f32, demo: bool) {
+        let h = layout.height;
+        let rail = layout.left < 100.;
+        self.logo(if rail { 18. } else { 24. }, 26., 34.);
+        if !rail {
+            self.text("DeskNest", Font::Strong, Area(70., 19., 150., 28.), WHITE);
+            self.text(
+                if demo {
+                    "ตั้งค่าโหมดทดลอง"
+                } else {
+                    "การตั้งค่า"
+                },
+                Font::Hint,
+                Area(70., 41., 145., 22.),
+                MUTED,
+            );
+        }
         for (i, &(name, _, glyph, c)) in PAGES.iter().enumerate() {
-            let y = 94. + i as f32 * 46.;
-            let a = Area(10., y, 205., 40.);
+            let y = 94. + i as f32 * ((h - 138.) / (PAGES.len() - 1) as f32).min(46.);
+            let a = Area(10., y, if rail { 50. } else { 205. }, 40.);
             let hit = Hit::Tab(i);
             if tab == i || self.hover == Some(hit) {
                 self.fill(a, 6., if tab == i { 0x303032 } else { 0x29292b });
@@ -746,34 +906,47 @@ impl Frame<'_> {
                 self.fill(Area(10., y + 10., 3.5, 20.), 2., CYAN);
             }
             self.center(glyph, Font::Icon, Area(20., y, 30., 40.), c);
-            self.text(name, Font::Body, Area(58., y, 150., 40.), WHITE);
+            if !rail {
+                self.text(name, Font::Body, Area(58., y, 150., 40.), WHITE);
+            }
             self.target(hit, a);
         }
-        self.fill(Area(24., h - 94., 176., 1.), 0., 0x353536);
-        self.center(
-            "\u{e73e}",
-            Font::Mark,
-            Area(23., h - 79., 18., 28.),
-            0x75dcb9,
-        );
-        self.text(
-            "บันทึกอัตโนมัติ",
-            Font::Hint,
-            Area(48., h - 79., 155., 28.),
-            MUTED,
-        );
-        self.text(
-            concat!("DeskNest  ", env!("CARGO_PKG_VERSION")),
-            Font::Tile,
-            Area(25., h - 50., 183., 27.),
-            0x99999e,
-        );
+        if !rail && h > 486. {
+            self.fill(Area(24., h - 62., 176., 1.), 0., 0x353536);
+            self.text(
+                concat!("DeskNest  ", env!("CARGO_PKG_VERSION")),
+                Font::Tile,
+                Area(25., h - 50., 183., 27.),
+                0x99999e,
+            );
+        }
+        if layout.limit > 0. {
+            let track = h - 16.;
+            let thumb = track * h / (h + layout.limit);
+            let y = 8. + (track - thumb) * scroll / layout.limit;
+            self.fill(Area(self.x + self.width + 7., y, 4., thumb), 2., 0x76767b);
+        }
+        let target = &self.surface.target;
+        let transform = |dy| unsafe {
+            target.SetTransform(&windows_numerics::Matrix3x2 {
+                M11: 1.,
+                M22: 1.,
+                M32: dy,
+                ..Default::default()
+            })
+        };
+        transform(-scroll);
         self.text(PAGES[tab].0, Font::Title, self.card(14., 47.), WHITE);
         self.text(PAGES[tab].1, Font::Hint, self.card(56., 26.), MUTED);
         match tab {
             1 => self.appearance(s),
             3 => self.popup(s),
+            GUIDE => self.guide(),
             _ => self.details(s, tab),
+        }
+        transform(0.);
+        for (_, area) in &mut self.targets[PAGES.len()..] {
+            area.1 -= scroll;
         }
     }
     fn preview_folder(&self, x: f32, y: f32, z: f32, color: u32) {
@@ -801,9 +974,8 @@ impl Frame<'_> {
         let card = self.card(96., 133.);
         // A small desktop group and its expanded contents, using the live palette.
         let mid = x + w * 0.5;
-        let dir = if s.side == 2 { -1. } else { 1. };
-        self.wallpaper(card, 9., mid, dir, 0.);
-        let gx = mid - 136. * dir;
+        self.wallpaper(card, 9., mid, 0.);
+        let gx = mid - 136.;
         let icon = s.icon_style();
         let tile = Area(gx - 22., 131., 44., 44.);
         let radius = f32::from(icon.radius) * tile.2 / 256.;
@@ -821,11 +993,16 @@ impl Frame<'_> {
             if s.translucent() { 0.48 } else { 0.28 },
             1.,
         );
-        // Like the Shell icon, the first three folders occupy the top row.
-        let step = tile.2 / 4.;
         for (i, (_, color)) in FOLDERS.into_iter().enumerate() {
-            let x = tile.0 + (i + 1) as f32 * step;
-            self.preview_folder(x, tile.1 + step, step * 0.875 / 30., color);
+            if let Some((a, b, n)) = crate::shortcut::compact_slot(i, icon.icons) {
+                let k = tile.2 / 256.;
+                self.preview_folder(
+                    tile.0 + (a as f32 + n as f32 / 2.) * k,
+                    tile.1 + (b as f32 + n as f32 / 2.) * k,
+                    n as f32 * k / 30.,
+                    color,
+                );
+            }
         }
         self.center(
             "โปรเจกต์",
@@ -834,15 +1011,15 @@ impl Frame<'_> {
             WHITE,
         );
         for i in 0..4 {
-            self.dot(gx + (40. + i as f32 * 9.) * dir, 154., 1.5, 0x797980);
+            self.dot(gx + (40. + i as f32 * 9.), 154., 1.5, 0x797980);
         }
         let z = s.zoom();
-        let cx = mid + 54. * dir;
+        let cx = mid + 54.;
         let cy = 162.;
         let panel = Area(cx - 98. * z, cy - 52. * z, 196. * z, 104. * z);
         let curve = s.corner() * 0.45 * z;
         if s.translucent() {
-            self.wallpaper(panel, curve, mid, dir, f32::from(s.blur) * z * 0.56);
+            self.wallpaper(panel, curve, mid, f32::from(s.blur) * z * 0.56);
             self.tint(
                 panel,
                 curve,
@@ -865,7 +1042,7 @@ impl Frame<'_> {
         for (i, (name, c)) in FOLDERS.into_iter().enumerate() {
             let x = cx + (i as f32 - 1.) * 58. * z;
             let y = cy - if s.labels { 5. * z } else { 0. };
-            self.preview_folder(x, y, z, c);
+            self.preview_folder(x, y, z * f32::from(s.popup_icons) / 100., c);
             if s.labels {
                 self.center(
                     name,
@@ -938,6 +1115,9 @@ impl Frame<'_> {
     fn slider(&mut self, area: Area, slider: Slider, prefs: &Settings) {
         let hit = Hit::Slider(slider);
         let (label, suffix) = match slider {
+            Slider::DesktopCorner => ("มุมกลุ่มบน Desktop", "%"),
+            Slider::DesktopIcons => ("ไอคอนในกลุ่มบน Desktop", "%"),
+            Slider::PopupIcons => ("ไอคอนในหน้าต่างกลุ่ม", "%"),
             Slider::Transparency => ("ความโปร่งใส", "%"),
             Slider::Blur => ("ความเบลอ", " px"),
         };
@@ -954,7 +1134,7 @@ impl Frame<'_> {
         let hitbox = Area(area.0 - 5., area.1 + 27., area.2 + 10., 30.);
         let track = hitbox.inset(10.);
         let y = track.1 + track.3 / 2.;
-        let progress = track.2 * f32::from(value) / f32::from(slider.max());
+        let progress = track.2 * slider.fraction(value);
         self.fill(Area(track.0, y - 2., track.2, 4.), 2., 0x656569);
         if progress > 0. {
             self.fill(Area(track.0, y - 2., progress, 4.), 2., CYAN);
@@ -1057,7 +1237,7 @@ impl Frame<'_> {
     }
     fn border_controls(&mut self, s: &Settings) {
         let (x, w) = (self.x, self.width);
-        let y = 445.;
+        let y = 536.;
         let cy = y + 29.;
         self.fill(self.card(y, 58.), 7., CARD);
         self.text("ขอบหน้าต่าง", Font::Body, Area(x + 18., y, 150., 58.), WHITE);
@@ -1105,24 +1285,32 @@ impl Frame<'_> {
     }
     fn popup(&mut self, s: &Settings) {
         self.preview(s);
-        self.segments(244., "ขนาดหน้าต่าง", ["เล็ก", "ปกติ", "ใหญ่"], s.size, Hit::Size);
+        let (x, w) = (self.x, self.width);
+        self.fill(self.card(244., 72.), 8., CARD);
+        self.fill(Area(x + w * 0.5, 257., 1., 46.), 0., 0x454549);
+        self.slider(
+            Area(x + 18., 251., w * 0.5 - 36., 58.),
+            Slider::DesktopCorner,
+            s,
+        );
+        self.slider(
+            Area(x + w * 0.5 + 18., 251., w * 0.5 - 36., 58.),
+            Slider::DesktopIcons,
+            s,
+        );
+        self.fill(self.card(323., 72.), 8., CARD);
+        self.slider(Area(x + 18., 330., w - 36., 58.), Slider::PopupIcons, s);
+        self.segments(402., "ขนาดหน้าต่าง", ["เล็ก", "ปกติ", "ใหญ่"], s.size, Hit::Size);
         self.segments(
-            311.,
+            469.,
             "ความโค้งของมุม",
             ["โค้งน้อย", "มาตรฐาน", "โค้งมาก"],
             s.radius,
             Hit::Corner,
         );
-        self.segments(
-            378.,
-            "เปิดข้างไอคอน",
-            ["อัตโนมัติ", "ด้านขวา", "ด้านซ้าย"],
-            s.side,
-            Hit::Side,
-        );
         self.border_controls(s);
         self.toggle(
-            512.,
+            603.,
             58.,
             "ปิดเมื่อคลิกด้านนอก",
             "ปิดหน้าต่างกลุ่มเมื่อสลับไปทำงานในแอปอื่น",
@@ -1130,7 +1318,7 @@ impl Frame<'_> {
             s.close_outside,
         );
         self.toggle(
-            579.,
+            670.,
             58.,
             "ภาพเคลื่อนไหว",
             "ขยายและยุบหน้าต่างกลุ่ม เลื่อนหน้า ตามการตั้งค่าของ Windows",
@@ -1397,6 +1585,87 @@ impl Frame<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn settings_layout_responds_to_window_and_dpi() {
+        let normal = Layout::new(956., 662., 96, 0);
+        let wide = Layout::new(1340., 662., 96, 0);
+        assert_eq!(wide.left, normal.left);
+        assert!(wide.width > normal.width + 350.);
+        let laptop = Layout::new(1673., 1159., 168, 0);
+        assert_eq!(laptop.scale, 1.75);
+        assert_eq!(laptop.width, normal.width);
+        let compact = Layout::new(720., 425., 96, 1);
+        assert!(compact.left < 100. && compact.width >= 610. && compact.limit > 200.);
+    }
+    #[test]
+    #[ignore = "renders isolated hidden settings on attached displays"]
+    fn native_settings_monitors() {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        unsafe {
+            let hwnd = crate::preferences::create(true).unwrap();
+            let mut ui = Ui::new(hwnd, true).unwrap();
+            let prefs = Settings::default();
+            for (work, dpi) in crate::tiles::test_monitors() {
+                for (w, h) in [(720, 460), (956, 700), (1340, 700)] {
+                    let px = |v: i32| v * dpi as i32 / 96;
+                    for _ in 0..2 {
+                        SetWindowPos(
+                            hwnd,
+                            None,
+                            work.left + 12,
+                            work.top + 12,
+                            px(w),
+                            px(h),
+                            SWP_NOACTIVATE | SWP_NOZORDER,
+                        )
+                        .unwrap();
+                    }
+                    assert_eq!(GetDpiForWindow(hwnd), dpi);
+                    for tab in 0..PAGES.len() {
+                        ui.tab = tab;
+                        ui.draw(&prefs).unwrap();
+                        assert_eq!(ui.at(px(34), px(110)), Some(Hit::Tab(0)));
+                        if tab == GUIDE {
+                            let mut local = prefs.clone();
+                            let initial = ui.playing();
+                            assert_eq!(ui.activate(Hit::Playback, &mut local), Action::None);
+                            assert_ne!(ui.playing(), initial);
+                            if !ui.playing() {
+                                ui.activate(Hit::Playback, &mut local);
+                            }
+                            for _ in 0..38 {
+                                ui.tick();
+                                ui.draw(&prefs).unwrap();
+                            }
+                            assert!(ui.surface.as_ref().unwrap().guide.is_some());
+                        } else {
+                            assert!(!ui.playing());
+                            assert!(ui.surface.as_ref().unwrap().guide.is_none());
+                        }
+                        if ui.limit > 0. {
+                            ui.scroll(1000.);
+                            ui.draw(&prefs).unwrap();
+                        }
+                        if let Some(&(hit, a)) =
+                            ui.targets.get(PAGES.len()..).and_then(|v| v.last())
+                        {
+                            assert!(a.1 + a.3 <= ui.viewport + 1.);
+                            assert_eq!(
+                                ui.at(
+                                    ((a.0 + a.2 / 2.) * ui.scale) as i32,
+                                    ((a.1 + a.3 / 2.) * ui.scale) as i32
+                                ),
+                                Some(hit)
+                            );
+                        }
+                    }
+                    eprintln!("Settings {dpi} dpi {w}x{h}, scale {}", ui.scale);
+                }
+            }
+            drop(ui);
+            DestroyWindow(hwnd).unwrap();
+        }
+    }
 
     #[test]
     fn language_and_update_controls_save_without_changing_the_theme() {
@@ -1411,6 +1680,22 @@ mod tests {
         assert_eq!(Hit::Github.run(&mut s, &mut tab), Action::Github);
         assert_eq!(Hit::Check.run(&mut s, &mut tab), Action::Check);
         assert_eq!(s.theme, Settings::default().theme);
+    }
+    #[test]
+    fn icon_controls_cover_their_full_ranges() {
+        let mut prefs = Settings::default();
+        for slider in [
+            Slider::DesktopCorner,
+            Slider::DesktopIcons,
+            Slider::PopupIcons,
+        ] {
+            let mut drag = Drag::begin(slider, Area(10., 0., 200., 10.), 10., &prefs);
+            assert_eq!(drag.value, slider.minimum());
+            assert!(drag.update(210.));
+            assert_eq!(drag.value, slider.max());
+            assert_eq!(slider.set(&mut prefs, drag.value), Action::Save);
+            assert_eq!(slider.value(&prefs), slider.max());
+        }
     }
     #[test]
     fn slider_preview_tracks_the_pointer_and_only_commits_on_release() {

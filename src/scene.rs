@@ -39,6 +39,7 @@ pub struct Tile {
     pub x: f32,
     pub y: f32,
     pub scale: f32,
+    pub icon_scale: f32,
     pub opacity: f32,
 }
 #[derive(Clone, Debug)]

@@ -208,21 +208,35 @@ fn edge(x: f32, y: f32, half_w: f32, half_h: f32, r: f32) -> f32 {
 }
 
 fn background(style: IconStyle) -> RgbaImage {
+    panel(style, 256, 256, true)
+}
+pub(crate) fn panel(style: IconStyle, w: u32, h: u32, shell: bool) -> RgbaImage {
+    let (hw, hh) = (w as f32 / 2., h as f32 / 2.);
+    let scale = w.min(h) as f32 / 256.;
+    let inset = if shell { 3. } else { 0.6 };
+    let rim_width = if shell { 5.5 } else { 1.2 };
+    let radius = f32::from(style.radius)
+        * scale
+        * if shell {
+            1.
+        } else {
+            (95. / w.min(h) as f32).clamp(0.76, 1.)
+        };
     let tint = 1. - f32::from(style.transparency) / 100.;
     let stroke = if style.glass { 0.48 } else { 0.28 };
-    RgbaImage::from_fn(256, 256, |x, y| {
+    RgbaImage::from_fn(w, h, |x, y| {
         let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
-        let d = edge(x - 128., y - 128., 125., 125., f32::from(style.radius));
+        let d = edge(x - hw, y - hh, hw - inset, hh - inset, radius);
         // Keep the outline distinct at Explorer's usual 48 px even at
         // full transparency. Only the background uses the tint opacity.
-        let rim = (d + 5.5).clamp(0., 1.) * stroke;
+        let rim = (d + rim_width).clamp(0., 1.) * stroke;
         let fill = tint * (1. - rim);
         let alpha = fill + rim;
         let coverage = (0.5 - d).clamp(0., 1.);
         if alpha == 0. || coverage == 0. {
             return Rgba([0; 4]);
         }
-        let t = (0.36 * x + 0.64 * y) / 256.;
+        let t = 0.36 * x / w as f32 + 0.64 * y / h as f32;
         let channel = |shift: u32| {
             let value = |rgb: u32| ((rgb >> shift) & 255) as f32;
             let base = value(style.top) * (1. - t) + value(style.bottom) * t;
@@ -239,7 +253,7 @@ fn background(style: IconStyle) -> RgbaImage {
 
 const CELL: u32 = 56;
 
-fn folder(path: &Path) -> RgbaImage {
+pub(crate) fn folder(path: &Path) -> RgbaImage {
     // Match the folder swatches in the expanded view, including Thai names.
     let colors = [
         [22., 138., 255.],
@@ -308,7 +322,7 @@ fn preview(path: &Path) -> Option<RgbaImage> {
     ))
 }
 
-fn empty_group(canvas: &mut RgbaImage) {
+pub(crate) fn empty_group(canvas: &mut RgbaImage) {
     // Eight translucent placeholders leave room for a larger add button in the middle.
     let slot = RgbaImage::from_fn(48, 48, |x, y| {
         let d = edge(x as f32 - 23.5, y as f32 - 23.5, 23., 23., 11.);
@@ -349,6 +363,20 @@ fn empty_group(canvas: &mut RgbaImage) {
     overlay(canvas, &button, 76, 76);
 }
 
+pub(crate) fn compact_slot(index: usize, percent: u8) -> Option<(i32, i32, i32)> {
+    let cols = if percent > 110 { 2 } else { 3 };
+    if index >= cols * cols {
+        return None;
+    }
+    let side = (CELL as i32 * i32::from(percent) + 50) / 100;
+    let step = if cols == 2 { 96 } else { 64 };
+    let offset = (256 - step * (cols as i32 - 1) - side) / 2;
+    Some((
+        offset + (index % cols) as i32 * step,
+        offset + (index / cols) as i32 * step,
+        side,
+    ))
+}
 fn compose(paths: &[PathBuf], style: IconStyle) -> RgbaImage {
     let mut canvas = background(style);
     if paths.is_empty() {
@@ -356,17 +384,20 @@ fn compose(paths: &[PathBuf], style: IconStyle) -> RgbaImage {
         return canvas;
     }
     for (i, path) in paths.iter().take(9).enumerate() {
+        let Some((x, y, side)) = compact_slot(i, style.icons) else {
+            break;
+        };
+        let (x, y, n) = (i64::from(x), i64::from(y), side as u32);
         let is_dir = path.is_dir();
         let item = if is_dir {
             folder(path)
         } else {
             preview(path).unwrap_or_else(|| folder(path))
         };
-        let x = 36 + 64 * (i as i64 % 3);
-        let y = 36 + 64 * (i as i64 / 3);
+        let item = if n == CELL { item } else { scaled(item, n) };
         // A dark app icon would otherwise vanish on a black wallpaper.
         if style.glass && !is_dir {
-            let mut outline = RgbaImage::new(CELL + 8, CELL + 8);
+            let mut outline = RgbaImage::new(n + 8, n + 8);
             for (u, v, pixel) in item.enumerate_pixels() {
                 let a = pixel[3] / 2;
                 if a == 0 {
@@ -388,9 +419,8 @@ fn compose(paths: &[PathBuf], style: IconStyle) -> RgbaImage {
             }
             overlay(&mut canvas, &outline, x - 4, y - 4);
         }
-        let shadow = RgbaImage::from_fn(CELL, CELL, |u, v| {
-            Rgba([10, 17, 40, item.get_pixel(u, v)[3] / 4])
-        });
+        let shadow =
+            RgbaImage::from_fn(n, n, |u, v| Rgba([10, 17, 40, item.get_pixel(u, v)[3] / 4]));
         overlay(&mut canvas, &blur(&shadow, 1.6), x, y + 2);
         overlay(&mut canvas, &item, x, y);
     }

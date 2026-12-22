@@ -1,23 +1,11 @@
 //! Position a compact group window in the selected monitor's physical work area.
 
-// Keep the original right-first placement for the regression tests.
-#[cfg(test)]
-fn place(
+/// Prefer the side with more usable space, breaking ties to the right.
+pub fn place(
     area: (i32, i32, u32, u32),
     scale: f64,
     point: Option<(i32, i32)>,
     icon_half_width: i32,
-) -> (i32, i32, u32, u32) {
-    place_with_side(area, scale, point, icon_half_width, 1)
-}
-
-/// Side 0 uses the roomier side, 1 prefers right, and 2 prefers left.
-pub fn place_with_side(
-    area: (i32, i32, u32, u32),
-    scale: f64,
-    point: Option<(i32, i32)>,
-    icon_half_width: i32,
-    side: usize,
 ) -> (i32, i32, u32, u32) {
     let scale = if scale.is_finite() && scale > 0.0 {
         scale
@@ -40,12 +28,7 @@ pub fn place_with_side(
         let offset = i64::from(icon_half_width.max(0)) + gap;
         let room_left = cx - offset - w - left;
         let room_right = max_x - (cx + offset);
-        let prefer_left = match side {
-            1 => false,
-            2 => true,
-            _ => room_left > room_right,
-        };
-        if room_right >= 0 && (!prefer_left || room_left < 0) {
+        if room_right >= 0 && room_right >= room_left {
             (cx + offset, cy - h / 2)
         } else if room_left >= 0 {
             (cx - offset - w, cy - h / 2)
@@ -76,24 +59,16 @@ pub fn place_with_side(
 
 #[cfg(test)]
 mod tests {
-    use super::{place, place_with_side};
+    use super::place;
 
     #[test]
-    fn side_preference_yields_to_space_at_edges() {
-        let at = |x, side| place_with_side((-1920, 0, 1920, 1000), 1., Some((x, 500)), 24, side).0;
-        assert_eq!(at(-800, 0), -1184);
-        assert_eq!(at(-1100, 0), -1064);
-        assert_eq!(at(-960, 0), -924);
-        assert_eq!(at(-800, 1), -764);
-        assert_eq!(at(-1100, 2), -1484);
-        assert_eq!(at(-60, 1), -444);
-        assert_eq!(at(-1890, 2), -1854);
-        for side in 0..=2 {
-            assert_eq!(
-                place_with_side((0, 0, 400, 1000), 1., Some((200, 200)), 24, side),
-                (26, 236, 348, 414)
-            );
-        }
+    fn follows_available_space_on_negative_monitors() {
+        let at = |x| place((-1920, 0, 1920, 1000), 1., Some((x, 500)), 24).0;
+        assert_eq!(at(-800), -1184);
+        assert_eq!(at(-1100), -1064);
+        assert_eq!(at(-960), -924);
+        assert_eq!(at(-60), -444);
+        assert_eq!(at(-1890), -1854);
     }
     #[test]
     fn desktop_group_on_the_right_opens_to_the_left() {
@@ -104,10 +79,10 @@ mod tests {
     }
 
     #[test]
-    fn prefers_right_then_left_and_clamps_to_work_area() {
+    fn uses_roomier_side_and_clamps_to_work_area() {
         let at = |x, y| place((0, 40, 1920, 1000), 1.0, Some((x, y)), 24);
         assert_eq!(at(300, 500), (336, 293, 348, 414));
-        assert_eq!(at(1536, 60), (1572, 40, 348, 414));
+        assert_eq!(at(1536, 60), (1152, 40, 348, 414));
         assert_eq!(at(1537, 1020), (1153, 626, 348, 414));
     }
 

@@ -70,7 +70,7 @@ pub fn menu(hwnd: HWND, x: i32, y: i32, items: &[(u32, &str)]) -> Option<u32> {
     popup(hwnd, x, y, items, |_| false)
 }
 
-fn popup(
+pub(crate) fn popup(
     hwnd: HWND,
     x: i32,
     y: i32,
