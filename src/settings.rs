@@ -8,6 +8,28 @@ use std::{
 use tempfile::NamedTempFile;
 use windows::Win32::Graphics::Dwm::DwmGetColorizationColor;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(u8)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupName {
+    #[default]
+    Always,
+    Hidden,
+    Hover,
+}
+impl GroupName {
+    pub fn from_index(value: u8) -> Self {
+        match value {
+            1 => Self::Hidden,
+            2 => Self::Hover,
+            _ => Self::Always,
+        }
+    }
+    pub fn visible(self, hovered: bool) -> bool {
+        self == Self::Always || (self == Self::Hover && hovered)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -22,6 +44,7 @@ pub struct Settings {
     pub desktop_corner: u8,
     pub desktop_icons: u8,
     pub popup_icons: u8,
+    pub group_name: GroupName,
     pub labels: bool,
     pub animation: bool,
     pub wheel: bool,
@@ -50,6 +73,7 @@ impl Default for Settings {
             desktop_corner: 24,
             desktop_icons: 100,
             popup_icons: 100,
+            group_name: GroupName::default(),
             labels: true,
             animation: true,
             wheel: true,

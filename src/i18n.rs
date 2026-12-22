@@ -56,6 +56,22 @@ fn translate(key: &str, index: usize) -> &str {
                 "Inicio y escritorio",
             ]
         }
+        "ชื่อกลุ่มบน Desktop" => [
+            "Desktop group name",
+            "桌面分组名称",
+            "デスクトップのグループ名",
+            "바탕 화면 그룹 이름",
+            "Nombre del grupo",
+        ],
+        "แสดงเสมอ" => ["Always", "始终显示", "常に表示", "항상 표시", "Siempre"],
+        "ซ่อน" => ["Hidden", "隐藏", "非表示", "숨기기", "Oculto"],
+        "เมื่อชี้เมาส์" => [
+            "On hover",
+            "悬停时显示",
+            "マウスオーバー",
+            "마우스를 올릴 때",
+            "Al pasar el cursor",
+        ],
         "รูปลักษณ์" => ["Appearance", "外观", "外観", "모양", "Apariencia"],
         "ปรับธีมไอคอนกลุ่มบน Desktop และหน้าต่างกลุ่ม" => {
             [

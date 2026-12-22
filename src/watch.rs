@@ -44,6 +44,7 @@ pub struct Control {
     pub tiles: Mutex<std::collections::HashMap<PathBuf, TileBounds>>,
     pub pending_positions: Mutex<std::collections::HashMap<PathBuf, (i32, i32)>>,
     grid: Arc<RwLock<Arc<Vec<Cell>>>>,
+    pub group_name: AtomicU8,
     pub desktop_icons: AtomicU8,
     pub icon_half_width: AtomicI32,
     pub paused: AtomicBool,

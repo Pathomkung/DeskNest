@@ -87,6 +87,7 @@ impl Dialog {
                     fonts: &ui.fonts,
                     targets: &mut ui.targets,
                     playing: false,
+                    preview_hover: false,
                     hover: None,
                     focus: None,
                     x: 0.,

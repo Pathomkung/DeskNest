@@ -200,9 +200,14 @@ unsafe fn create_app(demo: bool) -> Reply<App> {
         tray: tray::Tray::new(hwnd, icon)?,
         edit: edit::Edit::new(hwnd)?,
         renderer: paint::Renderer::new(hwnd).map_err(err)?,
-        engine: Engine::new(demo, icon_style, move || {
-            let _ = PostMessageW(Some(HWND(raw as _)), WAKE, WPARAM(0), LPARAM(0));
-        })?,
+        engine: Engine::new(
+            demo,
+            icon_style,
+            stored.as_ref().map(|s| s.group_name).unwrap_or_default(),
+            move || {
+                let _ = PostMessageW(Some(HWND(raw as _)), WAKE, WPARAM(0), LPARAM(0));
+            },
+        )?,
         view: View::default(),
     };
     let prefs = stored.unwrap_or_else(|error| {
@@ -310,6 +315,7 @@ impl App {
         self.view.drag_out_disabled = !prefs.drag_out;
         let control = &self.engine.control;
         control.desktop_icons.store(prefs.desktop_icons, Relaxed);
+        control.group_name.store(prefs.group_name as u8, Relaxed);
         control.confirm_drop.store(prefs.confirm_drop, Relaxed);
         control.paused.store(prefs.paused, Relaxed);
         control.animate_resize.store(!self.view.reduced, Relaxed);

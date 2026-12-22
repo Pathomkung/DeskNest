@@ -195,6 +195,7 @@ enum Hit {
     Slider(Slider),
     Size(usize),
     Corner(usize),
+    GroupName(usize),
     Accent,
     Border,
     AutoBorder,
@@ -249,6 +250,7 @@ impl Hit {
             Self::Slider(_) => return Action::None,
             Self::Size(i) => s.size = i,
             Self::Corner(i) => s.radius = i,
+            Self::GroupName(i) => s.group_name = crate::settings::GroupName::from_index(i as u8),
             Self::Library => return Action::Library,
             Self::Reset => return Action::Reset,
             _ => {
@@ -371,7 +373,7 @@ impl Layout {
         } else {
             (246., 34.)
         };
-        let bottom = [608., 644., 530., 728., 631., 618., 623.][tab];
+        let bottom = [608., 712., 530., 728., 631., 618., 623.][tab];
         Self {
             scale,
             height,
@@ -383,6 +385,7 @@ impl Layout {
 }
 
 pub struct Ui {
+    preview_tile: Option<Area>,
     playing: bool,
     advance: bool,
     scroll: f32,
@@ -397,6 +400,7 @@ pub struct Ui {
     scale: f32,
     tab: usize,
     targets: Vec<(Hit, Area)>,
+    preview_hover: bool,
     hover: Option<Hit>,
     focus: Option<Hit>,
     drag: Option<Drag>,
@@ -456,9 +460,11 @@ impl Ui {
                 scroll: 0.,
                 limit: 0.,
                 viewport: 0.,
+                preview_tile: None,
                 last_tab: 1,
                 tab: 1,
                 targets: Vec::new(),
+                preview_hover: false,
                 hover: None,
                 focus: None,
                 drag: None,
@@ -501,6 +507,10 @@ impl Ui {
         self.limit = layout.limit;
         self.viewport = layout.height;
         self.scroll = self.scroll.min(self.limit);
+        self.preview_tile = Some(preview_tile(
+            layout.left + layout.width * 0.5 - 136.,
+            self.scroll,
+        ));
         for _ in 0..2 {
             if self.surface.is_none() {
                 self.surface = Some(Surface::new(&self.factory, self.hwnd, size)?);
@@ -532,6 +542,7 @@ impl Ui {
                     surface,
                     fonts: &self.fonts,
                     targets: &mut self.targets,
+                    preview_hover: self.preview_hover,
                     hover: self.hover,
                     focus: self.focus,
                     x: layout.left,
@@ -581,7 +592,12 @@ impl Ui {
             return drag.update(x as f32 / self.scale);
         }
         let at = self.at(x, y);
-        let changed = self.hover != at;
+        let preview_hover = matches!(self.tab, 1 | 3)
+            && self
+                .preview_tile
+                .is_some_and(|area| area.contains(x as f32 / self.scale, y as f32 / self.scale));
+        let changed = self.hover != at || self.preview_hover != preview_hover;
+        self.preview_hover = preview_hover;
         self.hover = at;
         changed
     }
@@ -703,10 +719,14 @@ struct Frame<'a> {
     surface: &'a Surface,
     fonts: &'a [IDWriteTextFormat],
     targets: &'a mut Vec<(Hit, Area)>,
+    preview_hover: bool,
     hover: Option<Hit>,
     focus: Option<Hit>,
     x: f32,
     width: f32,
+}
+fn preview_tile(gx: f32, scroll: f32) -> Area {
+    Area(gx - 22., 131. - scroll, 44., 44.)
 }
 impl Frame<'_> {
     fn fill(&self, a: Area, r: f32, c: u32) {
@@ -980,7 +1000,7 @@ impl Frame<'_> {
         self.wallpaper(card, 9., mid, 0.);
         let gx = mid - 136.;
         let icon = s.icon_style();
-        let tile = Area(gx - 22., 131., 44., 44.);
+        let tile = preview_tile(gx, 0.);
         let radius = f32::from(icon.radius) * tile.2 / 256.;
         self.tint(
             tile,
@@ -1007,12 +1027,14 @@ impl Frame<'_> {
                 );
             }
         }
-        self.center(
-            "โปรเจกต์",
-            Font::Tile,
-            Area(gx - 55., 175., 110., 25.),
-            WHITE,
-        );
+        if s.group_name.visible(self.preview_hover) {
+            self.center(
+                "โปรเจกต์",
+                Font::Tile,
+                Area(gx - 55., 175., 110., 25.),
+                WHITE,
+            );
+        }
         for i in 0..4 {
             self.dot(gx + (40. + i as f32 * 9.), 154., 1.5, 0x797980);
         }
@@ -1071,7 +1093,7 @@ impl Frame<'_> {
         self.text(
             THEMES[s.theme].name,
             Font::Hint,
-            Area(x + 55., 253., 150., 26.),
+            Area(x + 84., 253., 150., 26.),
             MUTED,
         );
         let width = (w - 36. - (COLUMNS - 1) as f32 * 11.) / COLUMNS as f32;
@@ -1097,7 +1119,14 @@ impl Frame<'_> {
             Slider::Blur,
             s,
         );
-        let controls = 528.;
+        self.segments(
+            528.,
+            "ชื่อกลุ่มบน Desktop",
+            ["แสดงเสมอ", "ซ่อน", "เมื่อชี้เมาส์"],
+            s.group_name as usize,
+            Hit::GroupName,
+        );
+        let controls = 596.;
         self.toggle(
             controls,
             54.,
@@ -1338,8 +1367,13 @@ impl Frame<'_> {
         hit: fn(usize) -> Hit,
     ) {
         self.fill(self.card(y, 58.), 7., CARD);
-        self.text(label, Font::Body, Area(self.x + 18., y, 183., 58.), WHITE);
         let width = (self.width * 0.57).min(402.);
+        self.text(
+            label,
+            Font::Body,
+            Area(self.x + 18., y, self.width - width - 44., 58.),
+            WHITE,
+        );
         let x = self.x + self.width - 16. - width;
         let step = (width - 8.) / 3.;
         self.fill(Area(x, y + 8., width, 42.), 7., 0x1e1e20);
@@ -1683,6 +1717,24 @@ mod tests {
         assert_eq!(Hit::Github.run(&mut s, &mut tab), Action::Github);
         assert_eq!(Hit::Check.run(&mut s, &mut tab), Action::Check);
         assert_eq!(s.theme, Settings::default().theme);
+    }
+    #[test]
+    fn desktop_names_are_independent_of_popup_labels() {
+        let mut s: Settings = serde_json::from_str(r#"{"labels":false}"#).unwrap();
+        assert!(s.group_name.visible(false));
+        for (i, expected) in [[true, true], [false, false], [false, true]]
+            .into_iter()
+            .enumerate()
+        {
+            let mut tab = 1;
+            assert_eq!(Hit::GroupName(i).run(&mut s, &mut tab), Action::Save);
+            let saved: Settings = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+            assert_eq!(
+                [false, true].map(|hover| saved.group_name.visible(hover)),
+                expected
+            );
+            assert!(!saved.labels);
+        }
     }
     #[test]
     fn icon_controls_cover_their_full_ranges() {

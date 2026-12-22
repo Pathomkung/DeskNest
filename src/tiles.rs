@@ -210,6 +210,7 @@ struct Tile {
     step: Point,
     contents: Contents,
     grip: bool,
+    show_name: bool,
     hwnd: HWND,
     source: Source,
     icon: PathBuf,
@@ -288,7 +289,11 @@ impl Tile {
         let (nw, n) = (img.width() as i32, img.height() as i32);
         let w = self.width - self.side + nw;
         let h = self.height - self.side + n;
-        let mask = caption(name, w, h - n).map_err(err)?;
+        let mask = self
+            .show_name
+            .then(|| caption(name, w, h - n))
+            .transpose()
+            .map_err(err)?;
         dropzone::upload(self.hwnd, (x, y, x + w, y + h), |u, v| {
             let i = u - (w - nw) / 2;
             if v < n {
@@ -308,6 +313,7 @@ impl Tile {
                 let c = |v: u8| (u32::from(v) * a + 127) / 255;
                 return (a.max(1) << 24) | (c(r) << 16) | (c(g) << 8) | c(b);
             }
+            let Some(mask) = &mask else { return 0 };
             let k = ((v - n) * w + u) as usize;
             let white = u32::from(mask[k]);
             let mut shadow = 0;
@@ -467,6 +473,7 @@ impl Tile {
         side: i32,
         width: i32,
         instance: HINSTANCE,
+        show_name: bool,
     ) -> Reply<Self> {
         let height = side + caption_height(side, at);
         let preview = Self::load_preview(&icon)?;
@@ -496,6 +503,7 @@ impl Tile {
             step: (width, height),
             contents: Contents::default(),
             grip: false,
+            show_name,
             hwnd,
             source,
             modified: fs::metadata(&icon)
@@ -835,6 +843,8 @@ impl Board {
                 side,
                 width,
                 self.instance,
+                crate::settings::GroupName::from_index(self.control.group_name.load(Relaxed))
+                    .visible(false),
             )?;
             tile.preferred = at;
             tile.requested = load(g, &s).map_or(Shape::Compact, |p| p.shape);
@@ -1090,6 +1100,32 @@ impl Board {
             _ => {}
         }
     }
+    fn hover_at(&mut self, pt: POINT, mut front_window: impl FnMut() -> HWND) {
+        let mode = crate::settings::GroupName::from_index(self.control.group_name.load(Relaxed));
+        let mut front = None;
+        for t in self.tiles.values_mut() {
+            if t.motion.is_some() {
+                continue;
+            }
+            let (x, y) = t.local(pt);
+            let (w, h) = t.body();
+            let pad = (t.width - t.side) / 2;
+            let over_body = (0..w).contains(&x) && (0..h).contains(&y);
+            // A visible caption remains clickable while moving down from the tile.
+            let over_name = t.show_name
+                && (-pad..w + pad).contains(&x)
+                && (h..h + t.height - t.side).contains(&y);
+            let hovered =
+                (over_body || over_name) && *front.get_or_insert_with(&mut front_window) == t.hwnd;
+            let show = mode.visible(hovered);
+            let grip = hovered && over_body;
+            if grip != t.grip || show != t.show_name {
+                t.grip = grip;
+                t.show_name = show;
+                let _ = t.draw(&t.preview, &label(&t.source.path));
+            }
+        }
+    }
     fn tick(&mut self) {
         if self.drag.as_ref().is_some_and(|d| unsafe {
             GetCapture() != d.hwnd || GetAsyncKeyState(VK_ESCAPE.0 as i32) < 0
@@ -1145,15 +1181,7 @@ impl Board {
         }
         let mut pt = POINT::default();
         if self.drag.is_none() && unsafe { GetCursorPos(&mut pt) }.is_ok() {
-            for t in self.tiles.values_mut() {
-                let (x, y) = t.local(pt);
-                let (w, h) = t.body();
-                let hovered = (0..w).contains(&x) && (0..h).contains(&y);
-                if hovered != t.grip && t.motion.is_none() {
-                    t.grip = hovered;
-                    let _ = t.draw(&t.preview, &label(&t.source.path));
-                }
-            }
+            self.hover_at(pt, || unsafe { WindowFromPoint(pt) });
         }
         for tile in self.tiles.values() {
             while let Ok((paths, x, y)) = tile.drops.try_recv() {
@@ -1538,7 +1566,7 @@ mod tests {
                 ..Default::default()
             };
             assert_ne!(RegisterClassW(&class), 0);
-            let tile = Tile::new(s.clone(), icon, (160, 240), 48, 76, instance).unwrap();
+            let tile = Tile::new(s.clone(), icon, (160, 240), 48, 76, instance, true).unwrap();
             let hwnd = tile.hwnd;
             assert!(IsWindowVisible(hwnd).as_bool());
             let (sink, rx) = mpsc::channel();
@@ -1550,6 +1578,29 @@ mod tests {
                 sink,
                 drag: None,
             };
+            let center = POINT { x: 160, y: 240 };
+            let mode = &board.control.group_name;
+            mode.store(crate::settings::GroupName::Hover as u8, Relaxed);
+            board.hover_at(center, HWND::default);
+            assert!(!board.tiles[&s.id].show_name);
+            board.hover_at(center, || hwnd);
+            assert!(board.tiles[&s.id].show_name);
+            board.hover_at(POINT { x: 160, y: 269 }, || hwnd);
+            assert!(board.tiles[&s.id].show_name);
+            board.hover_at(POINT { x: 30, y: 20 }, || hwnd);
+            assert!(!board.tiles[&s.id].show_name);
+            board
+                .control
+                .group_name
+                .store(crate::settings::GroupName::Hidden as u8, Relaxed);
+            board.hover_at(center, || hwnd);
+            assert!(!board.tiles[&s.id].show_name);
+            board
+                .control
+                .group_name
+                .store(crate::settings::GroupName::Always as u8, Relaxed);
+            board.hover_at(center, HWND::default);
+            assert!(board.tiles[&s.id].show_name);
             hide(&board.groups, &s, (160, 240)).unwrap();
             // Exercise the live Explorer query and replay wheel steps on the
             // sample HWND without changing the user's Desktop settings.

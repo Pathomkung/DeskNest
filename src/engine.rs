@@ -122,6 +122,7 @@ impl Engine {
     pub fn new(
         demo: bool,
         style: IconStyle,
+        name_mode: crate::settings::GroupName,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Reply<Self> {
         let groups = if demo {
@@ -130,14 +131,20 @@ impl Engine {
             Self::desktop_groups()?
         };
         groups.set_icon_style(style);
-        Self::start(groups, demo, wake)
+        Self::start(groups, demo, name_mode, wake)
     }
 
-    fn start(groups: Groups, demo: bool, wake: impl Fn() + Send + Sync + 'static) -> Reply<Self> {
+    fn start(
+        groups: Groups,
+        demo: bool,
+        name_mode: crate::settings::GroupName,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Reply<Self> {
         let (commands, inbox) = mpsc::channel();
         let (tx, events) = mpsc::channel();
         let (done, finished) = mpsc::channel();
         let control = Arc::new(Control::default());
+        control.group_name.store(name_mode as u8, Ordering::Relaxed);
         let output = Output {
             events: tx,
             wake: Arc::new(wake),
@@ -697,7 +704,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let groups = sample_tree(dir.path()).unwrap();
         let (wake, signal) = mpsc::channel();
-        let mut engine = Engine::start(groups, true, move || {
+        let mut engine = Engine::start(groups, true, Default::default(), move || {
             let _ = wake.send(());
         })
         .unwrap();
