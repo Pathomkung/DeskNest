@@ -88,6 +88,10 @@ pub fn sync(prefs: &Settings) {
     }
 }
 
+pub fn visible_window() -> Option<HWND> {
+    with_panel(|p| p.hwnd)
+        .filter(|h| unsafe { IsWindowVisible(*h).as_bool() && !IsIconic(*h).as_bool() })
+}
 pub fn shutdown() {
     let hwnd = PANEL.with(|cell| cell.take()).map(|panel| panel.hwnd);
     if let Some(hwnd) = hwnd {
@@ -294,8 +298,8 @@ fn input(hwnd: HWND, invoke: impl FnOnce(&mut Ui, &mut Settings) -> Action) {
         Action::Check => {
             if demo {
                 report(hwnd, "Demo");
-            } else if let Err(e) = crate::update::check(parent, true) {
-                report(hwnd, &e.to_string());
+            } else {
+                crate::update::check(parent, true);
             }
             return;
         }

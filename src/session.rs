@@ -16,6 +16,7 @@ pub struct Page {
     pub message: String,
     pub demo: bool,
     pub added: usize,
+    pub removed_copy: bool,
 }
 #[derive(Default)]
 pub struct Session {
@@ -35,6 +36,7 @@ impl Session {
         self.undo.clear();
         self.page = Page {
             added: 0,
+            removed_copy: false,
             version: self.page.version + 1,
             kind: kind.into(),
             title: title.into(),
@@ -67,6 +69,11 @@ impl Session {
     }
     fn desktop_choices(g: &Groups) -> Reply<Vec<Entry>> {
         let mut items = files::list(&g.root)?;
+        if let Some(dir) = &g.public {
+            if let Ok(shared) = files::list(dir) {
+                items.extend(shared.into_iter().filter(|e| g.public_shortcut(&e.path)));
+            }
+        }
         items.retain(|e| g.eligible(&e.path) && g.group(&e.path).is_none());
         Ok(items)
     }
@@ -140,19 +147,28 @@ impl Session {
             .iter()
             .map(|s| files::describe(&s.path))
             .collect();
+        let shared = self.sources.iter().any(|s| g.public_shortcut(&s.path));
         if let Some(group) = &self.group {
             Ok(self.page(
                 "add",
                 &label(&group.path),
                 entries,
-                "ย้ายรายการเหล่านี้เข้าโฟลเดอร์กลุ่มบน Desktop",
+                if shared {
+                    "คัดลอกทางลัดส่วนกลาง ย้ายเฉพาะรายการส่วนตัว"
+                } else {
+                    "ย้ายรายการเหล่านี้เข้าโฟลเดอร์กลุ่มบน Desktop"
+                },
             ))
         } else {
             Ok(self.page(
                 "create",
                 &g.next_name(),
                 entries,
-                "รายการเหล่านี้จะย้ายเข้าโฟลเดอร์ใหม่บน Desktop",
+                if shared {
+                    "คัดลอกทางลัดส่วนกลาง ย้ายเฉพาะรายการส่วนตัว"
+                } else {
+                    "รายการเหล่านี้จะย้ายเข้าโฟลเดอร์ใหม่บน Desktop"
+                },
             ))
         }
     }
@@ -212,7 +228,9 @@ impl Session {
                     .filter(|p| g.eligible(p) || g.group(p).is_some())
                     .collect();
                 if possible.is_empty() {
-                    return Err("จัดกลุ่มได้เฉพาะรายการบน Desktop ของบัญชีนี้".into());
+                    return Err(
+                        "เลือกไฟล์บน Desktop ของคุณ หรือทางลัด .lnk และ .url บน Public Desktop".into(),
+                    );
                 }
                 self.origin = Some(anchor);
                 if possible.len() == 1 {
@@ -272,8 +290,7 @@ impl Session {
             }
             ("add", "add") => {
                 let group = self.group.clone().ok_or("ไม่พบกลุ่ม")?;
-                g.add(&group, &self.sources)?;
-                let added = std::mem::take(&mut self.sources);
+                let added = g.add(&group, &self.sources)?;
                 self.show_group(g, group)?;
                 self.page.added = added.len();
                 self.undo = added;
@@ -317,8 +334,10 @@ impl Session {
                 self.folder(g)
             }
             ("extract", "group") => {
-                g.extract(self.group.as_ref().ok_or("ไม่พบกลุ่ม")?, &item()?)?;
-                self.folder(g)
+                let removed_copy = g.extract(self.group.as_ref().ok_or("ไม่พบกลุ่ม")?, &item()?)?;
+                let mut page = self.folder(g)?;
+                page.removed_copy = removed_copy;
+                Ok(page)
             }
             ("ungroup", "group") => {
                 g.ungroup(self.group.as_ref().ok_or("ไม่พบกลุ่ม")?)?;
@@ -368,6 +387,103 @@ mod tests {
         (tmp, groups, session)
     }
 
+    #[test]
+    fn public_shortcut_drop_mixed_undo_and_picker() {
+        let (tmp, mut g, mut session) = demo();
+        session.demo = false;
+        let public = tmp.path().join("Public Desktop");
+        fs::create_dir(&public).unwrap();
+        g.public = Some(public.clone());
+        let shortcut = public.join("Brave.LNK");
+        let personal = g.root.join("notes.txt");
+        fs::write(&shortcut, b"shortcut").unwrap();
+        fs::write(&personal, b"notes").unwrap();
+        let outside = tmp.path().join("other.lnk");
+        fs::write(&outside, b"other").unwrap();
+        for blocked in [outside, public.join("other.txt"), public.join("Brave.exe")] {
+            fs::write(&blocked, b"x").unwrap();
+            assert!(g.capture(&[blocked]).is_err());
+        }
+        fs::create_dir(public.join("folder.lnk")).unwrap();
+        let picker = session.picker(&g).unwrap();
+        assert_eq!(picker.items.len(), 2);
+        assert!(picker.items.iter().any(|e| e.path == shortcut));
+        let group = g.create_empty("Browsers").unwrap();
+        let event = || Gesture::Drop {
+            paths: vec![shortcut.clone(), personal.clone()],
+            targets: vec![group.path.clone()],
+            anchor: (10, 10),
+            release: (10, 10),
+        };
+        let page = session.desktop_event(&g, event(), true).unwrap().unwrap();
+        assert_eq!(page.added, 2);
+        assert_eq!(fs::read(&shortcut).unwrap(), b"shortcut");
+        assert_eq!(fs::read(group.path.join("Brave.LNK")).unwrap(), b"shortcut");
+        assert!(!personal.exists());
+        session.act(&g, "undo_add", &[], "").unwrap();
+        assert_eq!(fs::read(&personal).unwrap(), b"notes");
+        assert_eq!(fs::read(&shortcut).unwrap(), b"shortcut");
+        assert!(!g.root.join("Brave.LNK").exists());
+        assert!(g.is_empty_group(&group));
+        fs::write(group.path.join("Brave.LNK"), b"existing").unwrap();
+        assert!(session.desktop_event(&g, event(), true).is_err());
+        assert_eq!(fs::read(group.path.join("Brave.LNK")).unwrap(), b"existing");
+        assert_eq!(fs::read(&personal).unwrap(), b"notes");
+        assert_eq!(fs::read(&shortcut).unwrap(), b"shortcut");
+    }
+    #[test]
+    fn public_shortcut_create_extract_ungroup_preserves_changes() {
+        let (tmp, mut g, _) = demo();
+        let public = tmp.path().join("Public Desktop");
+        fs::create_dir(&public).unwrap();
+        g.public = Some(public.clone());
+        let link = public.join("Brave.lnk");
+        let url = public.join("News.url");
+        fs::write(&link, b"original").unwrap();
+        fs::write(&url, b"[InternetShortcut]").unwrap();
+        let group = g
+            .create("Web", &g.capture(&[link.clone(), url.clone()]).unwrap())
+            .unwrap();
+        let copy = group.path.join("Brave.lnk");
+        assert!(link.exists() && url.exists());
+        g.extract(&group, &copy).unwrap();
+        assert!(!g.root.join("Brave.lnk").exists() && !copy.exists());
+        g.add(&group, &g.capture(std::slice::from_ref(&link)).unwrap())
+            .unwrap();
+        fs::write(&copy, b"edited").unwrap();
+        g.ungroup(&group).unwrap();
+        assert_eq!(fs::read(&link).unwrap(), b"original");
+        assert_eq!(fs::read(g.root.join("Brave.lnk")).unwrap(), b"edited");
+        assert!(url.exists() && !g.root.join("News.url").exists());
+    }
+    #[test]
+    fn public_desktop_real_link_in_sandbox() {
+        let (tmp, mut g, _) = demo();
+        let public = desktop::public_desktop_dir().unwrap();
+        assert!(public.is_absolute());
+        let Some(link) = files::list(&public)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|e| e.ext == "lnk" && !e.is_dir)
+        else {
+            return;
+        };
+        let sandbox = tmp.path().join("Shared");
+        fs::create_dir(&sandbox).unwrap();
+        let path = sandbox.join("Brave.lnk");
+        fs::copy(link.path, &path).unwrap();
+        g.public = Some(sandbox);
+        let group = g.create_empty("Tools").unwrap();
+        let receipt = g
+            .add(&group, &g.capture(std::slice::from_ref(&path)).unwrap())
+            .unwrap();
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            fs::read(group.path.join("Brave.lnk")).unwrap()
+        );
+        g.undo_add(&group, &receipt).unwrap();
+        assert!(path.exists() && g.is_empty_group(&group));
+    }
     #[test]
     fn prepared_click_rechecks_group_and_current_members_before_opening() {
         let (_tmp, g, mut s) = demo();

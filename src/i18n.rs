@@ -682,6 +682,24 @@ fn translate(key: &str, index: usize) -> &str {
             "그룹 만들기",
             "Crear grupo",
         ],
+        "คัดลอกทางลัดส่วนกลาง ย้ายเฉพาะรายการส่วนตัว" => {
+            [
+                "Copy shared shortcuts and move personal items",
+                "复制公共快捷方式，移动个人项目",
+                "共有ショートカットはコピーし、個人の項目は移動します",
+                "공용 바로 가기는 복사하고 개인 항목은 이동합니다",
+                "Copiar accesos compartidos y mover elementos personales",
+            ]
+        }
+        "เลือกไฟล์บน Desktop ของคุณ หรือทางลัด .lnk และ .url บน Public Desktop" => {
+            [
+                "Choose personal desktop items or public .lnk and .url shortcuts",
+                "请选择个人桌面项目或公共桌面的 .lnk 和 .url 快捷方式",
+                "個人のデスクトップ項目または共有の .lnk と .url を選んでください",
+                "개인 바탕 화면 항목이나 공용 .lnk 및 .url 바로 가기를 선택하세요",
+                "Elige elementos del escritorio personal o accesos públicos .lnk y .url",
+            ]
+        }
         "ย้ายเข้ากลุ่ม" => [
             "Move to group",
             "移入分组",
@@ -879,13 +897,30 @@ fn translate(key: &str, index: usize) -> &str {
             "업데이트 설치 중",
             "Instalando actualización",
         ],
-        "อัปเดตสำเร็จ กำลังเปิด DeskNest ใหม่" => {
+        "อัปเดตสำเร็จ" => [
+            "Update complete",
+            "更新成功",
+            "更新完了",
+            "업데이트 완료",
+            "Actualización completada",
+        ],
+        "กำลังเปิด DeskNest ใหม่" => [
+            "Restarting DeskNest…",
+            "正在重启 DeskNest…",
+            "DeskNest を再起動しています…",
+            "DeskNest 다시 시작 중…",
+            "Reiniciando DeskNest…",
+        ],
+        "ลองอีกครั้ง" => {
+            ["Try again", "重试", "再試行", "다시 시도", "Reintentar"]
+        }
+        "ตรวจสอบการเชื่อมต่อแล้วลองใหม่" => {
             [
-                "Update complete. Restarting DeskNest…",
-                "更新成功，正在重启 DeskNest…",
-                "更新完了。DeskNest を再起動しています…",
-                "업데이트 완료. DeskNest 다시 시작 중…",
-                "Actualización completada. Reiniciando DeskNest…",
+                "Check your connection and try again.",
+                "请检查网络连接后重试。",
+                "接続を確認してもう一度お試しください。",
+                "연결을 확인하고 다시 시도하세요.",
+                "Comprueba tu conexión e inténtalo de nuevo.",
             ]
         }
         "ตรวจอัปเดต" => [
@@ -895,6 +930,15 @@ fn translate(key: &str, index: usize) -> &str {
             "업데이트 확인",
             "Buscar ahora",
         ],
+        "นำสำเนาออกแล้ว ต้นฉบับยังอยู่บน Desktop" => {
+            [
+                "Copy removed. Original stays on the desktop.",
+                "已移除副本，原件仍在桌面。",
+                "コピーを削除しました。元の項目はデスクトップにあります。",
+                "복사본을 제거했습니다. 원본은 바탕 화면에 있습니다.",
+                "Copia retirada. El original sigue en el escritorio.",
+            ]
+        }
         "ย้ายกลับไปที่ Desktop แล้ว" => [
             "Returned to desktop",
             "已移回桌面",
@@ -1007,6 +1051,16 @@ fn language_options_cover_navigation_and_actions() {
             "สร้างกลุ่มใหม่",
             "วิธีใช้งาน",
             "ตรวจอัปเดต",
+            "อัปเดตสำเร็จ",
+            "กำลังเปิด DeskNest ใหม่",
+            "ตรวจสอบการเชื่อมต่อแล้วลองใหม่",
+            "ลองอีกครั้ง",
+            "กำลังตรวจอัปเดต",
+            "กำลังดาวน์โหลด",
+            "กำลังติดตั้ง",
+            "กำลังตรวจสอบลายเซ็น",
+            "เป็นเวอร์ชันล่าสุดแล้ว",
+            "อัปเดตไม่สำเร็จ",
             "คืนค่าเริ่มต้น",
             "ยกเลิก",
         ] {

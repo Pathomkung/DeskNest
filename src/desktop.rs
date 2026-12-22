@@ -26,13 +26,13 @@ use windows::{
                 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
             },
             Shell::{
-                Common::ITEMIDLIST, FOLDERID_Desktop, IEnumIDList, IFolderView, IFolderView2,
-                IShellBrowser, IShellFolder, IShellItem, IShellView, IShellWindows, SHChangeNotify,
-                SHCreateItemWithParent, SHGetKnownFolderPath, SID_STopLevelBrowser, ShellWindows,
-                _SVGIO, FWF_AUTOARRANGE, KF_FLAG_DEFAULT, SHCNE_CREATE, SHCNE_DELETE, SHCNE_ID,
-                SHCNE_MKDIR, SHCNE_RMDIR, SHCNE_UPDATEDIR, SHCNF_FLUSHNOWAIT, SHCNF_PATHW,
-                SHGDN_NORMAL, SIGDN_FILESYSPATH, SVGIO_ALLVIEW, SVGIO_SELECTION, SVSI_POSITIONITEM,
-                SWC_DESKTOP, SWFO_NEEDDISPATCH,
+                Common::ITEMIDLIST, FOLDERID_Desktop, FOLDERID_PublicDesktop, IEnumIDList,
+                IFolderView, IFolderView2, IShellBrowser, IShellFolder, IShellItem, IShellView,
+                IShellWindows, SHChangeNotify, SHCreateItemWithParent, SHGetKnownFolderPath,
+                SID_STopLevelBrowser, ShellWindows, _SVGIO, FWF_AUTOARRANGE, KF_FLAG_DEFAULT,
+                SHCNE_CREATE, SHCNE_DELETE, SHCNE_ID, SHCNE_MKDIR, SHCNE_RMDIR, SHCNE_UPDATEDIR,
+                SHCNF_FLUSHNOWAIT, SHCNF_PATHW, SHGDN_NORMAL, SIGDN_FILESYSPATH, SVGIO_ALLVIEW,
+                SVGIO_SELECTION, SVSI_POSITIONITEM, SWC_DESKTOP, SWFO_NEEDDISPATCH,
             },
         },
     },
@@ -102,11 +102,16 @@ unsafe fn take_path(value: PWSTR) -> WinResult<PathBuf> {
     Ok(name.into())
 }
 
+pub fn public_desktop_dir() -> Result<PathBuf, String> {
+    known_desktop(&FOLDERID_PublicDesktop)
+}
 pub fn desktop_dir() -> Result<PathBuf, String> {
+    known_desktop(&FOLDERID_Desktop)
+}
+fn known_desktop(id: &windows::core::GUID) -> Result<PathBuf, String> {
     let _ctx = Context::enter()?;
     unsafe {
-        let value =
-            SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None).map_err(shell_error)?;
+        let value = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).map_err(shell_error)?;
         take_path(value).map_err(shell_error)
     }
 }

@@ -113,7 +113,11 @@ impl Engine {
             .ok_or("ไม่พบโฟลเดอร์ LocalAppData")?
             .join("local.desknest.desktop")
             .join("DesktopGroups");
-        Groups::new(desktop::desktop_dir()?, data)
+        let mut groups = Groups::new(desktop::desktop_dir()?, data)?;
+        groups.public = desktop::public_desktop_dir()
+            .ok()
+            .filter(|p| !crate::groups::same(p, &groups.root));
+        Ok(groups)
     }
     pub fn new(
         demo: bool,

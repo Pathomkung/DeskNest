@@ -23,6 +23,7 @@ const CYAN: u32 = 0x42e0e4;
 const BLACK: u32 = 0x101516;
 const COLUMNS: usize = 6;
 mod guide;
+pub(crate) mod updates;
 const GUIDE: usize = 5;
 const PAGES: [(&str, &str, &str, u32); 7] = [
     (
@@ -307,6 +308,7 @@ enum Font {
     Icon,
     Mark,
     Instruction,
+    Status,
 }
 struct Surface {
     guide: Option<guide::Guide>,
@@ -415,6 +417,7 @@ impl Ui {
                 (17., false, true),
                 (13., false, true),
                 (13.5, false, false),
+                (21., true, false),
             ] {
                 let f = text.CreateTextFormat(
                     if icons {

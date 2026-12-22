@@ -29,6 +29,7 @@ pub fn err(e: impl std::fmt::Display) -> String {
 #[derive(Clone)]
 pub struct Groups {
     pub root: PathBuf,
+    pub(crate) public: Option<PathBuf>,
     pub data: PathBuf,
     preview_lock: Arc<Mutex<()>>,
     pub(crate) tile_dirty: Arc<std::sync::atomic::AtomicBool>,
@@ -134,7 +135,22 @@ fn move_one(a: &Path, b: &Path) -> Reply<()> {
     unsafe { MoveFileExW(&HSTRING::from(a), &HSTRING::from(b), MOVEFILE_WRITE_THROUGH) }
         .map_err(|e| format!("ย้าย “{}” ไม่ได้ ({e})", label(a)))
 }
-fn transfer(sources: &[Source], dest: &Path, desktop: Option<&Restored>) -> Reply<()> {
+fn transfer(
+    sources: &[Source],
+    dest: &Path,
+    desktop: Option<&Restored>,
+    duplicates: &HashSet<&Path>,
+) -> Reply<()> {
+    // Stage only tracked, unchanged duplicates until the entire batch succeeds.
+    let scratch = if duplicates.is_empty() {
+        None
+    } else {
+        let parent = sources
+            .first()
+            .and_then(|s| s.path.parent())
+            .ok_or("ไม่พบกลุ่ม")?;
+        Some(tempfile::tempdir_in(parent).map_err(err)?)
+    };
     let mut plan = Vec::new();
     let mut names = HashSet::new();
     for s in sources {
@@ -142,7 +158,11 @@ fn transfer(sources: &[Source], dest: &Path, desktop: Option<&Restored>) -> Repl
         if !names.insert(label(&s.path).to_lowercase()) {
             return Err("รายการซ้ำกัน".into());
         }
-        let to = dest.join(s.path.file_name().ok_or("ไม่พบชื่อรายการ")?);
+        let target = scratch
+            .as_ref()
+            .filter(|_| duplicates.contains(s.path.as_path()))
+            .map_or(dest, |d| d.path());
+        let to = target.join(s.path.file_name().ok_or("ไม่พบชื่อรายการ")?);
         free(&to)?;
         plan.push((s, to));
     }
@@ -163,6 +183,7 @@ fn transfer(sources: &[Source], dest: &Path, desktop: Option<&Restored>) -> Repl
     }
     // Notify only after the whole batch has committed, never during rollback.
     if let Some(restored) = desktop.filter(|_| !plan.is_empty()) {
+        plan.retain(|(_, to)| parent_is(to, dest));
         desktop::notify_moves(plan.iter().map(|(s, to)| (s.path.as_path(), to.as_path())));
         if same(dest, &restored.root) {
             restored.schedule(plan.into_iter().map(|(_, to)| to));
@@ -176,6 +197,7 @@ impl Groups {
         Ok(Self {
             root,
             data,
+            public: None,
             preview_lock: Arc::default(),
             tile_dirty: Arc::default(),
             icon_style: Arc::default(),
@@ -400,17 +422,37 @@ impl Groups {
         entries.sort_by_cached_key(|e| e.name.to_lowercase());
         Ok(entries)
     }
+    pub(crate) fn public_shortcut(&self, p: &Path) -> bool {
+        use windows::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT,
+        };
+        self.public.as_ref().is_some_and(|dir| parent_is(p, dir))
+            && p.extension().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("lnk") || ext.eq_ignore_ascii_case("url")
+            })
+            && fs::symlink_metadata(p).is_ok_and(|m| {
+                m.is_file()
+                    && m.file_attributes()
+                        & (FILE_ATTRIBUTE_REPARSE_POINT.0
+                            | FILE_ATTRIBUTE_HIDDEN.0
+                            | FILE_ATTRIBUTE_SYSTEM.0)
+                        == 0
+            })
+    }
     pub fn eligible(&self, p: &Path) -> bool {
-        self.on_desktop(p)
-            && !label(p).eq_ignore_ascii_case("desktop.ini")
-            && fs::symlink_metadata(p)
-                .is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_SYSTEM.0 == 0)
+        self.public_shortcut(p)
+            || self.on_desktop(p)
+                && !label(p).eq_ignore_ascii_case("desktop.ini")
+                && fs::symlink_metadata(p)
+                    .is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_SYSTEM.0 == 0)
     }
     pub fn capture(&self, paths: &[PathBuf]) -> Reply<Vec<Source>> {
         let mut result = Vec::new();
         for p in paths {
             if !self.eligible(p) {
-                return Err("เลือกได้เฉพาะไฟล์และโฟลเดอร์บน Desktop ของบัญชีนี้".into());
+                return Err(
+                    "เลือกไฟล์บน Desktop ของคุณ หรือทางลัด .lnk และ .url บน Public Desktop".into(),
+                );
             }
             if self.group(p).is_some() {
                 return Err("ลากรายการเดี่ยวมาวางบนกลุ่มเพื่อเพิ่มสมาชิก".into());
@@ -455,7 +497,7 @@ impl Groups {
                 .write(true)
                 .open(&marker)
                 .map_err(err)?;
-            if let Err(e) = transfer(sources, &folder, self.desktop.as_ref()) {
+            if let Err(e) = self.import(sources, &folder) {
                 if fs::remove_dir(&folder).is_ok() {
                     let _ = fs::remove_file(marker);
                 }
@@ -490,7 +532,97 @@ impl Groups {
         }
         Ok(())
     }
-    pub fn add(&self, group: &Source, sources: &[Source]) -> Reply<()> {
+    // Stage public shortcuts on the destination volume. The normal no-overwrite
+    // transaction then moves only these copies and the user's own originals.
+    fn import(&self, sources: &[Source], folder: &Path) -> Reply<Vec<Source>> {
+        use windows::Win32::Storage::FileSystem::CopyFileW;
+        if sources.iter().all(|s| self.on_desktop(&s.path)) {
+            transfer(sources, folder, self.desktop.as_ref(), &HashSet::new())?;
+            return Ok(sources.to_vec());
+        }
+        let mut staged = sources.to_vec();
+        let scratch = tempfile::tempdir_in(folder).map_err(err)?;
+        let mut records = Vec::new();
+        let result = (|| {
+            for item in &mut staged {
+                if self.on_desktop(&item.path) {
+                    continue;
+                }
+                item.verify()?;
+                if !self.public_shortcut(&item.path) {
+                    return Err("ไม่รองรับรายการนี้".into());
+                }
+                let copy = scratch
+                    .path()
+                    .join(item.path.file_name().ok_or("ไม่พบชื่อรายการ")?);
+                unsafe {
+                    CopyFileW(
+                        &HSTRING::from(item.path.as_path()),
+                        &HSTRING::from(copy.as_path()),
+                        true,
+                    )
+                }
+                .map_err(err)?;
+                item.verify()?;
+                *item = Source::capture(&copy)?;
+                let record = self.copy_record(item);
+                let mut file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&record)
+                    .map_err(err)?;
+                records.push(record);
+                file.write_all(label(&copy).as_bytes()).map_err(err)?;
+            }
+            transfer(&staged, folder, self.desktop.as_ref(), &HashSet::new())
+        })();
+        if let Err(e) = result {
+            for record in records {
+                let _ = fs::remove_file(record);
+            }
+            return Err(e);
+        }
+        for (item, original) in staged.iter_mut().zip(sources) {
+            item.path.clone_from(&original.path);
+        }
+        Ok(staged)
+    }
+    fn copy_record(&self, s: &Source) -> PathBuf {
+        self.data.join(format!("{}.public", s.id))
+    }
+    fn unchanged_copy(&self, s: &Source) -> bool {
+        let Some(dir) = &self.public else {
+            return false;
+        };
+        let name = label(&s.path);
+        if fs::read_to_string(self.copy_record(s)).ok().as_ref() != Some(&name) {
+            return false;
+        }
+        let shared = dir.join(name);
+        if !self.public_shortcut(&shared)
+            || !fs::symlink_metadata(&s.path).is_ok_and(|m| {
+                m.is_file()
+                    && m.len() <= 4 * 1024 * 1024
+                    && fs::metadata(&shared).is_ok_and(|other| other.len() == m.len())
+            })
+        {
+            return false;
+        }
+        matches!((fs::read(&shared),fs::read(&s.path)),(Ok(a),Ok(b)) if a==b)
+    }
+    fn restore_members(&self, items: &[Source]) -> Reply<bool> {
+        let duplicates = items
+            .iter()
+            .filter(|s| self.unchanged_copy(s))
+            .map(|s| s.path.as_path())
+            .collect();
+        transfer(items, &self.root, self.desktop.as_ref(), &duplicates)?;
+        for item in items {
+            let _ = fs::remove_file(self.copy_record(item));
+        }
+        Ok(!duplicates.is_empty())
+    }
+    pub fn add(&self, group: &Source, sources: &[Source]) -> Reply<Vec<Source>> {
         self.ensure(group)?;
         self.validate(sources)?;
         let mut names: Vec<_> = self
@@ -499,10 +631,10 @@ impl Groups {
             .map(|e| label(&e.path))
             .collect();
         names.extend(sources.iter().map(|s| label(&s.path)));
-        transfer(sources, &group.path, self.desktop.as_ref())?;
+        let receipt = self.import(sources, &group.path)?;
         let _ = self.store_order(group, &names);
         self.refresh_preview(group);
-        Ok(())
+        Ok(receipt)
     }
     // Only reverse the last recorded transfer. Reusing the original IDs avoids
     // taking an unrelated file that was substituted under the same name.
@@ -513,7 +645,12 @@ impl Groups {
         }
         let mut moved = Vec::with_capacity(originals.len());
         for original in originals {
-            if !self.on_desktop(&original.path) {
+            if !self.on_desktop(&original.path)
+                && !self
+                    .public
+                    .as_ref()
+                    .is_some_and(|p| parent_is(&original.path, p))
+            {
                 return Err("รายการเดิมอยู่นอก Desktop".into());
             }
             let mut member = original.clone();
@@ -522,7 +659,7 @@ impl Groups {
                 .join(original.path.file_name().ok_or("ไม่พบชื่อรายการ")?);
             moved.push(member);
         }
-        transfer(&moved, &self.root, self.desktop.as_ref())?;
+        self.restore_members(&moved)?;
         if let Ok(items) = self.ordered_members(group) {
             let _ = self.store_order(
                 group,
@@ -555,7 +692,7 @@ impl Groups {
         self.refresh_preview(&renamed);
         Ok(renamed)
     }
-    pub fn extract(&self, group: &Source, path: &Path) -> Reply<()> {
+    pub fn extract(&self, group: &Source, path: &Path) -> Reply<bool> {
         self.ensure(group)?;
         if !parent_is(path, &group.path) || label(path).eq_ignore_ascii_case("desktop.ini") {
             return Err("รายการไม่อยู่ในกลุ่ม".into());
@@ -566,10 +703,10 @@ impl Groups {
             .filter(|e| e.path != path)
             .map(|e| label(&e.path))
             .collect();
-        transfer(&[Source::capture(path)?], &self.root, self.desktop.as_ref())?;
+        let removed_copy = self.restore_members(&[Source::capture(path)?])?;
         let _ = self.store_order(group, &names);
         self.refresh_preview(group);
-        Ok(())
+        Ok(removed_copy)
     }
     fn pending_marker(&self, group: &Source) -> PathBuf {
         self.data.join(format!("{}.group-pending", group.id))
@@ -724,7 +861,7 @@ impl Groups {
         }
         let own_icon = self.bound_icon(group);
         if !empty_only {
-            transfer(&sources, &self.root, self.desktop.as_ref())?;
+            self.restore_members(&sources)?;
         }
         if let Some(p) = ini {
             if !self.owns_ini(group) {

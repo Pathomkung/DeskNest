@@ -429,7 +429,7 @@ impl View {
             "library" => pair("สร้างกลุ่มเปล่า", "เลือกไอคอน"),
             "error" => vec![button(Hit::First, "กลุ่มทั้งหมด", 94., 366., 160., 35., true)],
             "create" => pair("ยกเลิก", "สร้างกลุ่ม"),
-            "add" => pair("ยกเลิก", "ย้ายเข้ากลุ่ม"),
+            "add" => pair("ยกเลิก", "เพิ่มรายการ"),
             "pick" | "pick_add" => {
                 let mut text = if self.kind() == "pick_add" {
                     crate::i18n::tr("ถัดไป").to_owned()

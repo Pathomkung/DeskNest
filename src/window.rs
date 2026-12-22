@@ -51,6 +51,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     match msg {
         WM_ERASEBKGND => return LRESULT(1),
         WM_CTLCOLOREDIT => return edit::color(wp),
+        crate::update::CHANGED => {
+            crate::prefs_ui::updates::sync(hwnd);
+            return LRESULT(0);
+        }
         WM_DESTROY => {
             PostQuitMessage(0);
             return LRESULT(0);
@@ -214,7 +218,7 @@ unsafe fn run_window(demo: bool, initial: Option<Show>, configure: bool) -> Repl
     if !demo {
         SetTimer(Some(app.hwnd), crate::update::TIMER, 86_400_000, None);
         if app.settings.auto_update {
-            let _ = crate::update::check(app.hwnd, false);
+            crate::update::check(app.hwnd, false);
         }
     }
     let hwnd = app.hwnd;
@@ -247,6 +251,7 @@ unsafe fn run_window(demo: bool, initial: Option<Show>, configure: bool) -> Repl
         let _ = TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    crate::prefs_ui::updates::shutdown();
     preferences::shutdown();
     APP.with(|cell| cell.take());
     let _ = DestroyWindow(hwnd);
@@ -703,6 +708,9 @@ impl App {
         }
         match op {
             Some("delete_empty") => self.dismiss(),
+            Some("extract") if self.view.page.removed_copy => {
+                self.view.toast("นำสำเนาออกแล้ว ต้นฉบับยังอยู่บน Desktop")
+            }
             Some("extract") => self.view.toast("ย้ายกลับไปที่ Desktop แล้ว"),
             Some("undo_add") => self.view.toast("เลิกทำแล้ว"),
             Some("empty" | "new_group") => self.begin_edit(Mode::Rename),
@@ -1059,7 +1067,7 @@ impl App {
         match msg {
             WM_TIMER if wp.0 == crate::update::TIMER => {
                 if !self.demo && self.settings.auto_update {
-                    let _ = crate::update::check(self.hwnd, false);
+                    crate::update::check(self.hwnd, false);
                 }
                 return Some(LRESULT(0));
             }

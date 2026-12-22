@@ -1,8 +1,16 @@
-# DeskNest 0.9.8
+# DeskNest 0.9.10
 
 [ดาวน์โหลดสำหรับ Windows x64](https://github.com/Pathomkung/DeskNest/releases/latest) · [GitHub @Pathomkung](https://github.com/Pathomkung)
 
-Download **DeskNest-Setup.exe** for a per-user installation or **DeskNest.exe** for portable use. Grouping moves the selected desktop items into real folders. To change the language, open Settings from the tray, select the first tab and choose a language at the bottom.
+Download **DeskNest-Setup.exe** for a per-user installation or **DeskNest.exe** for portable use. Grouping moves personal desktop items into real folders. Shared .lnk and .url shortcuts are copied from the Public Desktop. To change the language, open Settings from the tray, select the first tab and choose a language at the bottom.
+
+## สิ่งที่เพิ่มใน 0.9.10
+
+ลากทางลัด .lnk และ .url จาก Public Desktop เข้ากลุ่มได้แล้ว รวมถึงทางลัดของแอปที่ติดตั้งให้ทุกบัญชี DeskNest คัดลอกเฉพาะทางลัดและเก็บต้นฉบับไว้บน Desktop ส่วนกลาง ไม่ต้องใช้สิทธิ์ผู้ดูแล รายการส่วนตัวยังย้ายตามเดิม หากนำสำเนาที่ไม่เปลี่ยนแปลงออกจากกลุ่มและต้นฉบับยังอยู่ จะไม่สร้างไอคอนซ้ำ หากแก้สำเนาหรือต้นฉบับหายไป จะย้ายสำเนากลับไปที่ Desktop ส่วนตัว
+
+## สิ่งที่เพิ่มใน 0.9.9
+
+หน้าต่างตรวจอัปเดตใช้ธีมเดียวกับการตั้งค่า แสดงเวอร์ชันและความคืบหน้า ปิดหน้าต่างระหว่างดาวน์โหลดเพื่อทำงานต่อในเบื้องหลังได้ กดตรวจอัปเดตเพื่อดูความคืบหน้าอีกครั้ง
 
 ## สิ่งที่เพิ่มใน 0.9.8
 
@@ -161,7 +169,7 @@ DeskNest แสดงไอคอนกลุ่มในหน้าต่า�
 
 ## ข้อจำกัดและข้อมูลเดิม
 
-- **ไม่เห็นกรอบสีฟ้าหรือคลิกกลุ่มไม่ได้** รองรับเฉพาะรายการบน Desktop ของบัญชีนี้ ยกเว้นไอคอนระบบและรายการจาก Public Desktop ไม่รองรับการซ้อนกลุ่ม DeskNest หากโปรแกรมจัด Desktop อื่นรับการลากหรือคลิกไปก่อน ให้ย้ายไอคอนมาวางบน Desktop ปกติของ Windows หรือใช้ **เลือกไอคอน** จากถาดระบบ
+- **ไม่เห็นกรอบสีฟ้าหรือคลิกกลุ่มไม่ได้** รองรับรายการบน Desktop ของบัญชีนี้และทางลัด .lnk หรือ .url ของ Public Desktop ยกเว้นไอคอนระบบ ไม่รองรับการซ้อนกลุ่ม DeskNest หากโปรแกรมจัด Desktop อื่นรับการลากหรือคลิกไปก่อน ให้ย้ายไอคอนมาวางบน Desktop ปกติของ Windows หรือใช้ **เลือกไอคอน** จากถาดระบบ
 - **ตำแหน่งไอคอน** DeskNest บันทึกตำแหน่งตามรหัสโฟลเดอร์ ตำแหน่งจึงคงเดิมเมื่อเปลี่ยนชื่อกลุ่ม ระหว่างปิดโปรแกรม ตำแหน่งโฟลเดอร์จริงขึ้นกับการจัดเรียงของ Windows
 - **ข้อมูลกลุ่ม** โปรแกรมใช้ข้อมูลกลุ่ม ลำดับรายการ และภาพย่อจาก `%LOCALAPPDATA%\local.desknest.desktop\DesktopGroups` ต่อจากรุ่นเดิม ไฟล์ `layout.json` จากรุ่นเก่ายังคงอยู่ การถอนการติดตั้งจะเก็บโฟลเดอร์กลุ่มและไฟล์ของคุณไว้ หากต้องการคืนไฟล์ทั้งหมดก่อนถอนโปรแกรม ให้แยกกลุ่มก่อน
 - **ภาพย่อ** DeskNest ตรวจภาพย่อเมื่อเปิดโปรแกรมและเมื่อกด **F5** ในกลุ่ม ไฟล์ `desktop.ini` ภายในกลุ่มกำหนดไอคอนของ Windows หากแก้ไฟล์นี้เอง โปรแกรมอาจข้ามการอัปเดตภาพย่อหรือให้ย้ายรายการออกทีละรายการแทนการแยกทั้งกลุ่ม
